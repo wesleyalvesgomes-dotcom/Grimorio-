@@ -11,7 +11,7 @@ import {
   DEMO_GM_USER,
   getDemoUserForRole,
   type DemoState,
-} from './data/demoStore';
+} from './state/demoStore';
 import { api, setAuthToken } from './services/api';
 import { createEmptyMapState } from './shared/mapUtils';
 import { createDefaultCharacterSheet } from './systems';
