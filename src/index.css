@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-obsidian-950: #0B0A0F;
+  --color-obsidian-900: #121019;
+  --color-obsidian-850: #181523;
+  --color-obsidian-800: #1F1B2E;
+  --color-obsidian-700: #2C2640;
+
+  --color-gold-300: #F0D999;
+  --color-gold-400: #D8B45E;
+  --color-gold-500: #C2983E;
+  --color-gold-600: #9C7628;
+
+  --color-arcane-400: #9E82FF;
+  --color-arcane-500: #7C5CFF;
+  --color-arcane-600: #603FD9;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  button, a, input, select, textarea {
+    outline-color: var(--color-gold-400);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0F0D15;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2C2640;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3D3558;
+}
+
+/* Ornate VTT frames & glowing royal purple controls (Reference 1 & 2) */
+.vtt-gold-panel {
+  background: linear-gradient(180deg, rgba(21, 16, 36, 0.96) 0%, rgba(12, 9, 22, 0.98) 100%);
+  border: 1px solid rgba(212, 168, 74, 0.55);
+  box-shadow:
+    0 0 0 1px rgba(10, 7, 18, 0.9) inset,
+    0 10px 28px rgba(0, 0, 0, 0.55),
+    0 0 18px rgba(194, 152, 62, 0.08);
+}
+
+.vtt-purple-btn {
+  background: linear-gradient(180deg, #9333EA 0%, #6D28D9 65%, #5B21B6 100%);
+  border: 1px solid rgba(216, 180, 254, 0.55);
+  box-shadow:
+    0 0 18px rgba(147, 51, 234, 0.45),
+    0 1px 0 rgba(255, 255, 255, 0.25) inset;
+  transition: filter 150ms ease, transform 120ms ease, box-shadow 150ms ease;
+}
+
+.vtt-purple-btn:hover {
+  filter: brightness(1.1);
+  box-shadow:
+    0 0 24px rgba(168, 85, 247, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.35) inset;
+}
+
+.vtt-purple-btn:active {
+  transform: translateY(1px);
+}
+
+.vtt-purple-tab {
+  background: linear-gradient(180deg, #8B3DFF 0%, #5B21B6 100%);
+  border: 1px solid rgba(216, 180, 254, 0.65);
+  box-shadow: 0 0 16px rgba(139, 61, 255, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Grimório VTT — Mesa Virtual RPG",
+  "description": "Plataforma web multiplayer para RPG de mesa online com suporte a múltiplos sistemas de regras, gestão de campanhas, salas de sessão em tempo real e interfaces dedicadas para Mestre e Jogadores.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
