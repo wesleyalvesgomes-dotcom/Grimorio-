@@ -3,11 +3,10 @@
  *
  * Responsabilidades:
  * - Rotas REST `/api/*` com persistência em Cloudflare D1 (`env.DB`)
- * - Armazenamento e entrega segura de ativos visuais em Cloudflare R2 (`env.ASSETS_BUCKET`)
+ * - Servimento gratuito de mapas, monstros, personagens e ativos estáticos via `env.ASSETS` (`dist/`)
  * - Chamadas server-side à API Gemini usando secret `env.GEMINI_API_KEY` (nunca exposta ao navegador)
  * - Autenticação Bearer + autorização por papel na campanha (Mestre vs Jogador), bloqueando
  *   totalmente o vazamento de anotações privadas, rolagens secretas, armadilhas e tokens ocultos
- * - Servimento dos arquivos estáticos do frontend React/Vite via `env.ASSETS`
  */
 
 import {
@@ -60,11 +59,16 @@ import {
   verifyPassword,
 } from './auth';
 import {
+  GRIMOIRE_STATIC_LIBRARY_SEEDS,
+  PROTECTED_CORE_ASSET_IDS,
+} from '../src/shared/grimoireStaticCatalog';
+import {
   ART_DIRECTION_ID,
   AVAILABLE_AI_MODELS,
   generateGmNarrativeAssist,
-  generateLibraryAssetToR2,
+  generateLibraryAssetWithGemini,
   isGeminiConfigured,
+  validateInlineImageDataUrl,
 } from './gemini';
 import {
   parseCampaignRules,
@@ -72,13 +76,6 @@ import {
   syncCharacterNormalizedTables,
   syncMapNormalizedTables,
 } from './sanitize';
-import {
-  categoryToR2Folder,
-  isSafeR2Key,
-  parseDataUrlImage,
-  putImageInR2,
-  serveR2Asset,
-} from './storage';
 import type { D1Database, WorkerEnv, WorkerExecutionContext } from './types';
 
 const VALID_DICE: Record<DieType, number> = {
@@ -143,7 +140,6 @@ interface LibraryAssetRow {
   status: 'pending' | 'completed';
   generated_by_ai: number;
   ai_model: string | null;
-  r2_key: string | null;
   file_url: string | null;
   aspect_ratio: string;
   width: number | null;
@@ -153,6 +149,87 @@ interface LibraryAssetRow {
   transparent_background: number;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * Garante de forma idempotente que o catálogo estático real (/library-assets/{categoria}/...)
+ * esteja registrado no banco D1 sem exigir R2.
+ */
+async function ensureD1LibrarySeeded(db: D1Database): Promise<void> {
+  const now = new Date().toISOString();
+  const statements = [];
+
+  for (const s of GRIMOIRE_STATIC_LIBRARY_SEEDS) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO grimoire_library_assets (
+             id, name, category, description, prompt_detail, art_direction,
+             status, generated_by_ai, ai_model, file_url, aspect_ratio,
+             width, height, recommended_size_cells, native_facing,
+             transparent_background, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          s.id,
+          s.name,
+          s.category,
+          s.description,
+          s.promptDetail,
+          ART_DIRECTION_ID,
+          s.status,
+          s.generatedByAi,
+          s.aiModel,
+          s.fileUrl,
+          s.aspectRatio,
+          s.width,
+          s.height,
+          s.recommendedSizeCells,
+          s.nativeFacing,
+          s.transparentBackground,
+          now,
+          now
+        )
+    );
+
+    if (s.status === 'completed' && s.fileUrl) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE grimoire_library_assets
+             SET name = ?,
+                 description = ?,
+                 prompt_detail = ?,
+                 status = 'completed',
+                 generated_by_ai = 1,
+                 ai_model = ?,
+                 file_url = ?,
+                 width = ?,
+                 height = ?,
+                 recommended_size_cells = ?,
+                 updated_at = ?
+             WHERE id = ? AND (status != 'completed' OR file_url IS NULL OR file_url != ?)`
+          )
+          .bind(
+            s.name,
+            s.description,
+            s.promptDetail,
+            s.aiModel,
+            s.fileUrl,
+            s.width,
+            s.height,
+            s.recommendedSizeCells,
+            now,
+            s.id,
+            s.fileUrl
+          )
+      );
+    }
+  }
+
+  if (statements.length > 0) {
+    await db.batch(statements);
+  }
 }
 
 function mapSessionRow(row: SessionRow, role: CampaignRole): SessionRoom {
@@ -301,7 +378,6 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       runtime: 'cloudflare-workers',
       bindings: {
         db: Boolean(env.DB),
-        assetsBucket: Boolean(env.ASSETS_BUCKET),
         staticAssets: Boolean(env.ASSETS),
         geminiConfigured: isGeminiConfigured(env),
       },
@@ -398,8 +474,20 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
 
   // Leitura pública do catálogo de ativos da biblioteca (sem permitir mutação)
   if (method === 'GET' && pathname === '/api/library/assets') {
+    await ensureD1LibrarySeeded(env.DB);
     const rows = await env.DB.prepare(
-      `SELECT * FROM grimoire_library_assets ORDER BY created_at DESC`
+      `SELECT * FROM grimoire_library_assets
+       ORDER BY CASE WHEN status = 'completed' THEN 0 ELSE 1 END,
+                CASE category
+                  WHEN 'map' THEN 1
+                  WHEN 'character' THEN 2
+                  WHEN 'monster' THEN 3
+                  WHEN 'dragon' THEN 4
+                  WHEN 'boss' THEN 5
+                  WHEN 'npc' THEN 6
+                  ELSE 7
+                END,
+                updated_at DESC`
     ).all<LibraryAssetRow>();
     return jsonResponse({
       assets: rows.results.map(mapLibraryAssetRow),
@@ -1423,8 +1511,9 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     return jsonResponse({ roll }, 201);
   }
 
-  // ------------------------- BIBLIOTECA DO GRIMÓRIO (D1 + R2 + GEMINI) -------------------------
+  // ------------------------- BIBLIOTECA DO GRIMÓRIO (ATIVOS ESTÁTICOS + D1 + GEMINI) -------------------------
   if (method === 'POST' && pathname === '/api/library/assets') {
+    await ensureD1LibrarySeeded(env.DB);
     const body = await parseJsonBody<{
       name?: string;
       category?: GrimoireAssetCategory;
@@ -1502,9 +1591,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
 
   const genOneMatch = /^\/api\/library\/assets\/([^/]+)\/generate$/.exec(pathname);
   if (method === 'POST' && genOneMatch) {
-    if (!env.ASSETS_BUCKET) {
-      return errorResponse('Binding R2 (ASSETS_BUCKET) não configurado neste Worker.', 503);
-    }
+    await ensureD1LibrarySeeded(env.DB);
     if (!isGeminiConfigured(env)) {
       return errorResponse(
         'GEMINI_API_KEY não configurada no Cloudflare Worker. Cadastre o secret antes de gerar imagens.',
@@ -1519,14 +1606,12 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     if (!row) return errorResponse('Ativo não encontrado na biblioteca.', 404);
 
     const body = await parseJsonBody<{ model?: GrimoireAiModelId }>(request);
-    const updated = await generateLibraryAssetToR2(env, mapLibraryAssetRow(row), body.model);
+    const updated = await generateLibraryAssetWithGemini(env, mapLibraryAssetRow(row), body.model);
     return jsonResponse({ asset: updated });
   }
 
   if (method === 'POST' && pathname === '/api/library/generate-batch') {
-    if (!env.ASSETS_BUCKET) {
-      return errorResponse('Binding R2 (ASSETS_BUCKET) não configurado neste Worker.', 503);
-    }
+    await ensureD1LibrarySeeded(env.DB);
     if (!isGeminiConfigured(env)) {
       return errorResponse(
         'GEMINI_API_KEY não configurada no Cloudflare Worker. Cadastre o secret antes de gerar imagens.',
@@ -1552,7 +1637,11 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         continue;
       }
       try {
-        const updated = await generateLibraryAssetToR2(env, mapLibraryAssetRow(row), body.model);
+        const updated = await generateLibraryAssetWithGemini(
+          env,
+          mapLibraryAssetRow(row),
+          body.model
+        );
         results.push({ assetId: id, name: updated.name, ok: true, asset: updated });
       } catch (err) {
         results.push({
@@ -1565,7 +1654,8 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     }
 
     const allRows = await env.DB.prepare(
-      `SELECT * FROM grimoire_library_assets ORDER BY created_at DESC`
+      `SELECT * FROM grimoire_library_assets
+       ORDER BY CASE WHEN status = 'completed' THEN 0 ELSE 1 END, updated_at DESC`
     ).all<LibraryAssetRow>();
 
     return jsonResponse({
@@ -1577,52 +1667,40 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   const delAssetMatch = /^\/api\/library\/assets\/([^/]+)$/.exec(pathname);
   if (method === 'DELETE' && delAssetMatch) {
     const assetId = delAssetMatch[1];
-    const row = await env.DB.prepare(`SELECT id, r2_key FROM grimoire_library_assets WHERE id = ?`)
+    if (PROTECTED_CORE_ASSET_IDS.has(assetId)) {
+      return errorResponse(
+        'Os ativos estáticos centrais da Biblioteca do Grimório não podem ser excluídos.',
+        403
+      );
+    }
+
+    const row = await env.DB.prepare(`SELECT id FROM grimoire_library_assets WHERE id = ?`)
       .bind(assetId)
-      .first<{ id: string; r2_key: string | null }>();
+      .first<{ id: string }>();
     if (!row) return errorResponse('Ativo não encontrado.', 404);
 
-    if (row.r2_key && env.ASSETS_BUCKET && isSafeR2Key(row.r2_key)) {
-      await env.ASSETS_BUCKET.delete(row.r2_key);
-    }
     await env.DB.prepare(`DELETE FROM grimoire_library_assets WHERE id = ?`).bind(assetId).run();
     return jsonResponse({ ok: true });
   }
 
-  // ------------------------- UPLOAD DIRETO PARA R2 -------------------------
+  // ------------------------- VALIDAÇÃO DE IMAGEM INLINE (SEM R2) -------------------------
   if (method === 'POST' && pathname === '/api/assets/upload') {
-    if (!env.ASSETS_BUCKET) {
-      return errorResponse('Binding R2 (ASSETS_BUCKET) não configurado neste Worker.', 503);
-    }
-
     const body = await parseJsonBody<{
       category?: GrimoireAssetCategory | 'portrait';
       name?: string;
       dataUrl?: string;
-    }>(request, 7_500_000);
+    }>(request, 1_500_000);
 
     const category = body.category ?? 'prop';
     if (category !== 'portrait' && !VALID_LIBRARY_CATEGORIES.has(category)) {
-      return errorResponse('Categoria de upload inválida.', 400);
+      return errorResponse('Categoria de imagem inválida.', 400);
     }
     if (!body.dataUrl) {
       return errorResponse('Imagem em base64 obrigatória.', 400);
     }
 
-    const { bytes, mimeType } = parseDataUrlImage(body.dataUrl);
-    const folder = categoryToR2Folder(category);
-    const stored = await putImageInR2(env.ASSETS_BUCKET, {
-      folder,
-      fileId: generateId(folder),
-      bytes,
-      mimeType,
-      customMetadata: {
-        uploadedBy: user.id,
-        name: String(body.name ?? '').slice(0, 80),
-      },
-    });
-
-    return jsonResponse(stored, 201);
+    const { dataUrl } = validateInlineImageDataUrl(body.dataUrl);
+    return jsonResponse({ fileUrl: dataUrl }, 201);
   }
 
   // ------------------------- ASSISTENTE GEMINI DO MESTRE -------------------------
@@ -1681,19 +1759,7 @@ export default {
   ): Promise<Response> {
     const url = new URL(request.url);
 
-    // 1. Entrega de ativos visuais armazenados no bucket R2 (ASSETS_BUCKET)
-    if (url.pathname.startsWith('/r2-assets/')) {
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return new Response('Método não permitido.', { status: 405 });
-      }
-      if (!env.ASSETS_BUCKET) {
-        return new Response('Armazenamento R2 não configurado.', { status: 503 });
-      }
-      const key = url.pathname.slice('/r2-assets/'.length);
-      return serveR2Asset(env.ASSETS_BUCKET, key);
-    }
-
-    // 2. Rotas de backend REST (/api/*)
+    // 1. Rotas de backend REST (/api/*)
     if (url.pathname.startsWith('/api/')) {
       try {
         return await handleApiRequest(request, env);
@@ -1708,7 +1774,7 @@ export default {
       }
     }
 
-    // 3. Frontend estático React/Vite servido pelo binding ASSETS do Worker
+    // 2. Frontend React/Vite + ativos estáticos (mapas, monstros, personagens, dragões) servidos pelo binding ASSETS
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }

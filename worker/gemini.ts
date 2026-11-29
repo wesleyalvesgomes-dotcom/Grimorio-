@@ -3,6 +3,10 @@
  *
  * A variável secreta GEMINI_API_KEY é lida exclusivamente de `env.GEMINI_API_KEY`
  * no backend e NUNCA é exposta ao navegador.
+ *
+ * Não depende de Cloudflare R2 ou serviços pagos adicionais: ativos estáticos
+ * vivem em `/public/library-assets/{categoria}/` (servidos por `env.ASSETS`) e
+ * novos ativos gerados sob demanda podem ser gravados como Data URL validada no D1.
  */
 
 import { GoogleGenAI } from '@google/genai';
@@ -11,10 +15,12 @@ import type {
   GrimoireAssetCategory,
   GrimoireLibraryAsset,
 } from '../src/shared/types';
-import { categoryToR2Folder, putImageInR2 } from './storage';
 import type { WorkerEnv } from './types';
 
 export const ART_DIRECTION_ID = 'mark-of-the-deep';
+
+/** Limite seguro para armazenamento inline em uma coluna TEXT do Cloudflare D1 (~900 KB) */
+export const MAX_D1_INLINE_DATA_URL_CHARS = 920_000;
 
 export const AVAILABLE_AI_MODELS: Array<{
   id: GrimoireAiModelId;
@@ -36,6 +42,26 @@ export const AVAILABLE_AI_MODELS: Array<{
 export function isGeminiConfigured(env: WorkerEnv): boolean {
   const key = env.GEMINI_API_KEY?.trim();
   return Boolean(key && key.length >= 20 && key !== 'MY_GEMINI_API_KEY');
+}
+
+export function validateInlineImageDataUrl(
+  rawDataUrl: string,
+  maxChars = MAX_D1_INLINE_DATA_URL_CHARS
+): { dataUrl: string; mimeType: string } {
+  const trimmed = rawDataUrl.trim();
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(trimmed);
+  if (!match) {
+    throw new Error('Formato de imagem inválido. Utilize PNG, JPEG ou WebP em base64.');
+  }
+  if (trimmed.length > maxChars) {
+    throw new Error(
+      'Imagem muito grande para persistência inline no D1. Reduza a resolução ou inclua o arquivo na pasta estática public/library-assets/.'
+    );
+  }
+  return {
+    dataUrl: trimmed,
+    mimeType: match[1],
+  };
 }
 
 function createGeminiClient(env: WorkerEnv): GoogleGenAI {
@@ -71,20 +97,11 @@ function buildMarkOfTheDeepPrompt(asset: {
   return `${styleCore} Single standalone tabletop RPG miniature figurine on a circular dark stone miniature base: ${asset.name} (${asset.category}). ${asset.description} ${asset.promptDetail}. Full-body heroic three-quarter combat pose facing right, centered on a clean solid dark chroma backdrop for easy isolation, single subject only.`;
 }
 
-function decodeBase64ToBytes(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
 /**
- * Gera uma imagem individual via Gemini no servidor, salva no Cloudflare R2
- * (`ASSETS_BUCKET`) e atualiza o registro correspondente no D1.
+ * Gera uma imagem individual via Gemini no servidor (usando GEMINI_API_KEY) e
+ * atualiza o registro no D1 sem depender de Cloudflare R2.
  */
-export async function generateLibraryAssetToR2(
+export async function generateLibraryAssetWithGemini(
   env: WorkerEnv,
   asset: GrimoireLibraryAsset,
   requestedModel?: GrimoireAiModelId
@@ -121,42 +138,36 @@ export async function generateLibraryAssetToR2(
         ? 'image/webp'
         : 'image/png';
 
-  const bytes = decodeBase64ToBytes(imagePart.inlineData.data);
-  const folder = categoryToR2Folder(asset.category);
+  const cleanBase64 = imagePart.inlineData.data.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/=]+$/.test(cleanBase64)) {
+    throw new Error('Payload de imagem inválido retornado pelo modelo Gemini.');
+  }
 
-  const stored = await putImageInR2(env.ASSETS_BUCKET, {
-    folder,
-    fileId: `${asset.id}-${Date.now()}`,
-    bytes,
-    mimeType,
-    customMetadata: {
-      assetId: asset.id,
-      category: asset.category,
-      artDirection: ART_DIRECTION_ID,
-      model,
-    },
-  });
-
+  const dataUrl = `data:${mimeType};base64,${cleanBase64}`;
   const now = new Date().toISOString();
-  await env.DB.prepare(
-    `UPDATE grimoire_library_assets
-     SET status = 'completed',
-         generated_by_ai = 1,
-         ai_model = ?,
-         r2_key = ?,
-         file_url = ?,
-         updated_at = ?
-     WHERE id = ?`
-  )
-    .bind(model, stored.r2Key, stored.fileUrl, now, asset.id)
-    .run();
+
+  // Persiste no D1 se couber no limite seguro de coluna; caso contrário, retorna
+  // a imagem gerada na resposta para uso imediato na sessão sem exigir R2.
+  if (dataUrl.length <= MAX_D1_INLINE_DATA_URL_CHARS) {
+    await env.DB.prepare(
+      `UPDATE grimoire_library_assets
+       SET status = 'completed',
+           generated_by_ai = 1,
+           ai_model = ?,
+           file_url = ?,
+           updated_at = ?
+       WHERE id = ?`
+    )
+      .bind(model, dataUrl, now, asset.id)
+      .run();
+  }
 
   return {
     ...asset,
     status: 'completed',
     generatedByAi: true,
     aiModel: model,
-    fileUrl: stored.fileUrl,
+    fileUrl: dataUrl,
     updatedAt: now,
   };
 }

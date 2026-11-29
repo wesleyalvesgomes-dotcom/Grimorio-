@@ -2,7 +2,7 @@
 -- Grimório VTT — Migração Inicial Cloudflare D1 (grimorio-db)
 -- Cobre: Usuários, Autenticação, Campanhas, Participantes/Permissões, Sessões,
 -- Personagens, Fichas, Inventários, Mapas, Miniaturas, Chat, Eventos,
--- Histórico de Rolagens e Biblioteca de Ativos R2.
+-- Histórico de Rolagens e Catálogo da Biblioteca de Ativos Estáticos/IA.
 -- =============================================================================
 
 PRAGMA foreign_keys = ON;
@@ -216,7 +216,7 @@ CREATE TABLE IF NOT EXISTS dice_rolls (
   FOREIGN KEY (roller_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
--- 7. Biblioteca do Grimório e Ativos Armazenados no R2 (ASSETS_BUCKET)
+-- 7. Biblioteca do Grimório (Ativos Estáticos em /library-assets/* e Metadados no D1)
 CREATE TABLE IF NOT EXISTS grimoire_library_assets (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -227,7 +227,6 @@ CREATE TABLE IF NOT EXISTS grimoire_library_assets (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed')),
   generated_by_ai INTEGER NOT NULL DEFAULT 0,
   ai_model TEXT,
-  r2_key TEXT,
   file_url TEXT,
   aspect_ratio TEXT NOT NULL DEFAULT '1:1',
   width INTEGER,

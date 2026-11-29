@@ -277,7 +277,7 @@ export const api = {
       name?: string;
       dataUrl: string;
     }) {
-      return request<{ r2Key: string; fileUrl: string }>('/api/assets/upload', {
+      return request<{ fileUrl: string }>('/api/assets/upload', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
@@ -299,7 +299,6 @@ export const api = {
       runtime: string;
       bindings: {
         db: boolean;
-        assetsBucket: boolean;
         staticAssets: boolean;
         geminiConfigured: boolean;
       };
