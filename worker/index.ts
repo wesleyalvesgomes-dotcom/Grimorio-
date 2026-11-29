@@ -1825,11 +1825,29 @@ export default {
 
     // 2. Frontend React/Vite + ativos estáticos (mapas, monstros, personagens, dragões) servidos pelo binding ASSETS
     if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
+      const assetResponse = await env.ASSETS.fetch(request);
+      const contentType = assetResponse.headers.get('content-type') || '';
+      const isTextAsset =
+        /^(text\/(html|css|plain|javascript)|application\/(javascript|json))/i.test(contentType);
+
+      if (isTextAsset && !/charset=/i.test(contentType)) {
+        const headers = new Headers(assetResponse.headers);
+        headers.set('content-type', `${contentType}; charset=utf-8`);
+        return new Response(assetResponse.body, {
+          status: assetResponse.status,
+          statusText: assetResponse.statusText,
+          headers,
+        });
+      }
+
+      return assetResponse;
     }
 
     return new Response('Frontend estático não vinculado (binding ASSETS ausente).', {
       status: 503,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+      },
     });
   },
 };

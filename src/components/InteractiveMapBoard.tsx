@@ -396,7 +396,7 @@ export function InteractiveMapBoard({
 
         if (el.label) {
           ctx.fillStyle = 'rgba(240, 217, 153, 0.9)';
-          ctx.font = '600 13px "Cinzel", Georgia, serif';
+          ctx.font = '600 13px "Spectral SC", Georgia, "Times New Roman", serif';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'top';
           ctx.fillText(el.label, rx + 10, ry + 8);

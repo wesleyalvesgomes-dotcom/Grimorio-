@@ -39,7 +39,7 @@ export function getAuthToken(): string | null {
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    'Content-Type': 'application/json; charset=utf-8',
     ...(options.headers as Record<string, string> | undefined),
   };
 

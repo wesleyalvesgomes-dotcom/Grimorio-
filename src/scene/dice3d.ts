@@ -90,7 +90,7 @@ function createFaceTexture(
   // Número gravado em ouro com sombra
   const label = String(value);
   const cy = shape === 'triangle' ? size * 0.64 : size * 0.52;
-  ctx.font = `700 ${label.length > 1 ? 84 : 96}px Cinzel, Georgia, serif`;
+  ctx.font = `700 ${label.length > 1 ? 84 : 96}px "Spectral SC", Georgia, "Times New Roman", serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
