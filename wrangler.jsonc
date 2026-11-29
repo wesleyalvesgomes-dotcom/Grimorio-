@@ -14,8 +14,14 @@
     {
       "binding": "DB",
       "database_name": "grimorio-db",
-      // Após executar "npx wrangler d1 create grimorio-db", adicione o "database_id" real retornado pela Cloudflare aqui:
-      // "database_id": "<COLE_O_DATABASE_ID_REAL_AQUI>",
+      "database_id": "59546340-95c3-49cf-a67c-f3e100595062",
+      "migrations_dir": "migrations"
+    },
+    {
+      // Binding legado preservado temporariamente até confirmação final de remoção
+      "binding": "My_Grimorio",
+      "database_name": "grimorio-db",
+      "database_id": "59546340-95c3-49cf-a67c-f3e100595062",
       "migrations_dir": "migrations"
     }
   ],

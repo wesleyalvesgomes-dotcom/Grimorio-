@@ -14,7 +14,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import fortalezaDungeonMapUrl from '../assets/images/fortaleza_dungeon_map_1795827302450.jpg';
-import { createDungeonTextures, type DungeonTextureSet } from '../scene/textures';
+import {
+  createDungeonTextures,
+  createMapSurfaceDetailMaps,
+  type DungeonTextureSet,
+  type MapSurfaceDetailMaps,
+} from '../scene/textures';
 import {
   applyMiniatureCombatFacing,
   buildMiniature3D,
@@ -192,6 +197,8 @@ export function TacticalMap3D({
   } | null>(null);
   const texturesRef = useRef<DungeonTextureSet | null>(null);
   const mapImgTextureRef = useRef<THREE.Texture | null>(null);
+  const mapDetailMapsRef = useRef<MapSurfaceDetailMaps | null>(null);
+  const maxAnisotropyRef = useRef<number>(8);
   const loadedMapUrlRef = useRef<string | null>(null);
   const activePingsRef = useRef<Array<{ mesh: THREE.Mesh; bornAt: number }>>([]);
   const dragPreviewRef = useRef<DragPreviewRect | null>(null);
@@ -251,24 +258,48 @@ export function TacticalMap3D({
     const halfW = cols / 2;
     const halfH = (rows / 2) * ISO_Z_COMP;
 
-    // 1. Cenário Ilustrado de Alta Qualidade (mapa padrão ilustrado ou cenário importado pelo Mestre)
+    // 1. Cenário Ilustrado de Alta Qualidade (preservando integralmente a imagem original + relevo sutil)
     const desiredMapUrl = state.backgroundImageUrl || fortalezaDungeonMapUrl;
     if (groups.illustratedPlane && loadedMapUrlRef.current !== desiredMapUrl) {
       loadedMapUrlRef.current = desiredMapUrl;
       const loader = new THREE.TextureLoader();
       loader.load(desiredMapUrl, (loadedTex) => {
+        if (loadedMapUrlRef.current !== desiredMapUrl || !dynamicGroupsRef.current?.illustratedPlane) {
+          loadedTex.dispose();
+          return;
+        }
+        const aniso = Math.min(16, Math.max(1, maxAnisotropyRef.current));
         loadedTex.colorSpace = THREE.SRGBColorSpace;
-        loadedTex.anisotropy = 8;
+        loadedTex.anisotropy = aniso;
+        loadedTex.generateMipmaps = true;
+        loadedTex.minFilter = THREE.LinearMipmapLinearFilter;
+        loadedTex.magFilter = THREE.LinearFilter;
         loadedTex.needsUpdate = true;
+
         if (mapImgTextureRef.current) mapImgTextureRef.current.dispose();
         mapImgTextureRef.current = loadedTex;
-        const mat = groups.illustratedPlane!.material as THREE.MeshStandardMaterial;
+
+        if (mapDetailMapsRef.current) {
+          mapDetailMapsRef.current.dispose();
+          mapDetailMapsRef.current = null;
+        }
+        const detailMaps = createMapSurfaceDetailMaps(
+          loadedTex.image as CanvasImageSource | undefined,
+          aniso
+        );
+        mapDetailMapsRef.current = detailMaps;
+
+        const mat = dynamicGroupsRef.current.illustratedPlane.material as THREE.MeshStandardMaterial;
         mat.map = loadedTex;
+        mat.bumpMap = detailMaps ? detailMaps.bumpMap : null;
+        mat.bumpScale = detailMaps ? 0.13 : 0;
+        mat.roughnessMap = detailMaps ? detailMaps.roughnessMap : null;
+        mat.roughness = detailMaps ? 0.92 : 0.84;
         mat.needsUpdate = true;
       });
     }
 
-    // 2. Grade tática sutil sobreposta ao cenário ilustrado sem prejudicar a arte
+    // 2. Grade tática discreta integrada ao piso sem competir com os detalhes do cenário
     while (groups.gridGroup.children.length > 0) {
       const child = groups.gridGroup.children[0];
       groups.gridGroup.remove(child);
@@ -278,18 +309,19 @@ export function TacticalMap3D({
       const linePositions: number[] = [];
       for (let i = 0; i <= cols; i++) {
         const x = -halfW + i;
-        linePositions.push(x, 0.014, -halfH, x, 0.014, halfH);
+        linePositions.push(x, 0.011, -halfH, x, 0.011, halfH);
       }
       for (let j = 0; j <= rows; j++) {
         const z = -halfH + j * ISO_Z_COMP;
-        linePositions.push(-halfW, 0.014, z, halfW, 0.014, z);
+        linePositions.push(-halfW, 0.011, z, halfW, 0.011, z);
       }
       const gridGeo = new THREE.BufferGeometry();
       gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
       const gridMat = new THREE.LineBasicMaterial({
-        color: '#93C5FD',
+        color: '#B8C5DC',
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.085,
+        depthWrite: false,
       });
       groups.gridGroup.add(new THREE.LineSegments(gridGeo, gridMat));
     }
@@ -469,7 +501,7 @@ export function TacticalMap3D({
       miniaturesMapRef.current.set(tok.id, handle);
     }
 
-    // 5. Névoa de Guerra 3D (Mestre: manto violeta translúcido; Jogador: escuridão opaca)
+    // 5. Névoa de Guerra 3D (Mestre: demarcação escura rente ao piso sem véu roxo; Jogador: escuridão sólida)
     while (groups.fogGroup.children.length > 0) {
       const child = groups.fogGroup.children[0];
       groups.fogGroup.remove(child);
@@ -480,13 +512,14 @@ export function TacticalMap3D({
       const fogStep = cell;
       const isGm = modeRef.current === 'gm';
       const fogMat = new THREE.MeshStandardMaterial({
-        color: isGm ? '#1B1130' : '#06050B',
-        emissive: isGm ? '#4C1D95' : '#040308',
-        emissiveIntensity: isGm ? 0.35 : 0.1,
-        roughness: 0.95,
+        color: isGm ? '#090912' : '#05050A',
+        emissive: '#000000',
+        emissiveIntensity: 0,
+        roughness: 0.96,
         metalness: 0,
+        envMapIntensity: 0.05,
         transparent: isGm,
-        opacity: isGm ? 0.44 : 0.99,
+        opacity: isGm ? 0.34 : 1.0,
         depthWrite: !isGm,
       });
 
@@ -502,11 +535,11 @@ export function TacticalMap3D({
       }
 
       if (unrevealedCoords.length > 0) {
-        const fogGeo = new THREE.BoxGeometry(1.03, isGm ? 0.12 : 2.1, ISO_Z_COMP * 1.03);
+        const fogGeo = new THREE.BoxGeometry(1.02, isGm ? 0.024 : 2.1, ISO_Z_COMP * 1.02);
         const instanced = new THREE.InstancedMesh(fogGeo, fogMat, unrevealedCoords.length);
         const dummy = new THREE.Object3D();
         unrevealedCoords.forEach((pt, idx) => {
-          dummy.position.set(pt.wx, isGm ? 1.65 : 1.05, pt.wz);
+          dummy.position.set(pt.wx, isGm ? 0.032 : 1.05, pt.wz);
           dummy.updateMatrix();
           instanced.setMatrixAt(idx, dummy.matrix);
         });
@@ -538,8 +571,8 @@ export function TacticalMap3D({
       });
       renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.12;
+      renderer.toneMapping = THREE.NeutralToneMapping;
+      renderer.toneMappingExposure = 1.08;
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.domElement.style.display = 'block';
@@ -561,14 +594,16 @@ export function TacticalMap3D({
 
       const gl = renderer.getContext();
       const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+      maxAnisotropyRef.current = maxAnisotropy;
 
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color('#07060D');
+      scene.background = new THREE.Color('#06050B');
 
-      // Ambiente PBR (RoomEnvironment) em todos os dispositivos
+      // Reflexo ambiental controlado (apenas brilho metálico sutil nas bases, sem lavar o cenário)
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
       scene.environment = envTex;
+      scene.environmentIntensity = 0.25;
       pmrem.dispose();
 
       const width = Math.max(320, container.clientWidth);
@@ -577,46 +612,55 @@ export function TacticalMap3D({
       cameraRef.current = camera;
       renderer.setSize(width, height, false);
 
-      // Iluminação cinematográfica integrada com o cenário ilustrado
-      const hemi = new THREE.HemisphereLight('#A8C5F8', '#1E1533', 1.15);
+      // Iluminação física calibrada: sombras profundas, cores saturadas e contraste nítido
+      const hemi = new THREE.HemisphereLight('#92B4E6', '#120F1C', 0.34);
       scene.add(hemi);
 
-      const keyLight = new THREE.DirectionalLight('#FFE5BC', 2.05);
-      keyLight.position.set(8, 18, 10);
+      const keyLight = new THREE.DirectionalLight('#FFE4BA', 2.25);
+      keyLight.position.set(7.5, 16.5, 9.5);
       keyLight.castShadow = !isSoftwareGl;
-      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.mapSize.set(2048, 2048);
       keyLight.shadow.camera.near = 2;
-      keyLight.shadow.camera.far = 50;
+      keyLight.shadow.camera.far = 48;
       keyLight.shadow.camera.left = -16;
       keyLight.shadow.camera.right = 16;
-      keyLight.shadow.camera.top = 14;
-      keyLight.shadow.camera.bottom = -14;
-      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.camera.top = 13.5;
+      keyLight.shadow.camera.bottom = -13.5;
+      keyLight.shadow.bias = -0.00025;
+      keyLight.shadow.normalBias = 0.025;
+      keyLight.shadow.radius = 2.2;
       scene.add(keyLight);
 
-      // Luz fria turquesa refletida do canal subterrâneo (lado sudoeste)
-      const canalBounce = new THREE.PointLight('#22D3EE', 3.4, 15, 1.5);
-      canalBounce.position.set(-6.5, 2.2, 5.2);
+      // Contraluz fria sutil para dar recorte e volume 3D às miniaturas e bases sem achatar sombras
+      const rimFill = new THREE.DirectionalLight('#7CC4FA', 0.42);
+      rimFill.position.set(-10, 8.5, -8);
+      scene.add(rimFill);
+
+      // Reflexo turquesa localizado apenas sobre o canal de água subterrâneo
+      const canalBounce = new THREE.PointLight('#18D4EE', 2.0, 7.2, 2.0);
+      canalBounce.position.set(-7.8, 1.3, 6.2);
       scene.add(canalBounce);
 
-      // Luz arcana roxa refletida do círculo rúnico (lado sudeste)
-      const runeBounce = new THREE.PointLight('#A855F7', 3.6, 12, 1.6);
-      runeBounce.position.set(6.4, 1.8, 4.8);
+      // Brilho arcano contido exatamente sobre o círculo rúnico (sem tingir o restante do piso)
+      const runeBounce = new THREE.PointLight('#A855F7', 1.2, 4.6, 2.0);
+      runeBounce.position.set(8.4, 1.1, 6.4);
       scene.add(runeBounce);
 
-      // Tochas dinâmicas cintilantes posicionadas exatamente sobre as tochas pintadas no cenário!
-      const torchLights: Array<{ light: THREE.PointLight; phase: number }> = [];
+      // Tochas dinâmicas quentes posicionadas sobre as arandelas reais das paredes do cenário
+      const torchLights: Array<{ light: THREE.PointLight; phase: number; baseIntensity: number }> = [];
       const torchCoords = [
-        { x: -3.4, z: -7.2 },
-        { x: 3.1, z: -7.2 },
-        { x: -9.8, z: -2.2 },
-        { x: 9.8, z: -0.6 },
+        { x: -3.9, z: -10.2, intensity: 5.2 },
+        { x: 3.9, z: -10.2, intensity: 5.2 },
+        { x: -12.0, z: -4.1, intensity: 4.8 },
+        { x: -12.6, z: 2.9, intensity: 4.6 },
+        { x: 11.8, z: -4.8, intensity: 4.8 },
+        { x: 12.8, z: 1.8, intensity: 4.6 },
       ];
       torchCoords.forEach((tc, i) => {
-        const light = new THREE.PointLight('#FF9F38', 4.6, 13, 1.5);
-        light.position.set(tc.x, 2.6, tc.z);
+        const light = new THREE.PointLight('#FF8A22', tc.intensity, 9.2, 2.0);
+        light.position.set(tc.x, 2.1, tc.z);
         scene.add(light);
-        torchLights.push({ light, phase: i * 1.9 });
+        torchLights.push({ light, phase: i * 1.7, baseIntensity: tc.intensity });
       });
 
       const textures = createDungeonTextures(maxAnisotropy);
@@ -637,7 +681,8 @@ export function TacticalMap3D({
         new THREE.MeshStandardMaterial({
           color: '#FFFFFF',
           roughness: 0.86,
-          metalness: 0.04,
+          metalness: 0.05,
+          envMapIntensity: 0.08,
         })
       );
       illustratedPlane.rotation.x = -Math.PI / 2;
@@ -1177,18 +1222,18 @@ export function TacticalMap3D({
         );
         camera.lookAt(targetRef.current);
 
-        // Cintilação quente das tochas sobre o cenário ilustrado e armaduras 3D
+        // Cintilação quente das tochas sobre as pedras, paredes e armaduras das miniaturas
         for (const torch of torchLights) {
           const flicker =
-            1 + Math.sin(t * 7.2 + torch.phase) * 0.16 + Math.cos(t * 12.6 + torch.phase) * 0.09;
-          torch.light.intensity = 4.6 * flicker;
+            1 + Math.sin(t * 7.2 + torch.phase) * 0.14 + Math.cos(t * 12.6 + torch.phase) * 0.08;
+          torch.light.intensity = torch.baseIntensity * flicker;
         }
 
         // Animações das miniaturas 2.5D/3D (respiração sutil, aura arcana, investida na direção do oponente)
         let idx = 0;
         miniaturesMapRef.current.forEach((handle, tokId) => {
           idx += 1;
-          handle.bodyPivot.position.y = 0.1;
+          handle.bodyPivot.position.y = handle.isProp ? 0.015 : 0.085;
           handle.bodyPivot.scale.y = 1 + Math.sin(t * 2.3 + idx * 0.9) * 0.016;
           if (handle.magicOrb) {
             handle.magicOrb.rotation.z = t * 1.4;
@@ -1297,6 +1342,10 @@ export function TacticalMap3D({
           mapImgTextureRef.current.dispose();
           mapImgTextureRef.current = null;
         }
+        if (mapDetailMapsRef.current) {
+          mapDetailMapsRef.current.dispose();
+          mapDetailMapsRef.current = null;
+        }
         renderer.dispose();
         dynamicGroupsRef.current = null;
       };
@@ -1390,7 +1439,7 @@ export function TacticalMap3D({
             src={mapState.backgroundImageUrl || fortalezaDungeonMapUrl}
             alt="Cenário ilustrado da Fortaleza Perdida"
             referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-65"
+            className="absolute inset-0 w-full h-full object-cover"
           />
           <p className="relative z-10 px-4 py-2 rounded-lg bg-[#0D0A18]/90 border border-[#D4A84A]/60 text-sm text-[#F4D58D]">
             WebGL indisponível neste navegador. Recarregue ou ative aceleração gráfica para exibir as miniaturas 3D.

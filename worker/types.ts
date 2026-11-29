@@ -47,8 +47,10 @@ export interface WorkerExecutionContext {
 }
 
 export interface WorkerEnv {
-  /** Banco de dados relacional Cloudflare D1 (grimorio-db) */
+  /** Banco de dados relacional Cloudflare D1 principal (grimorio-db) */
   DB: D1Database;
+  /** Binding D1 legado preservado temporariamente no wrangler.jsonc (não utilizado nas novas operações) */
+  My_Grimorio?: D1Database;
   /** Binding de arquivos estáticos do frontend React/Vite e ativos visuais (dist/) */
   ASSETS: AssetsFetcher;
   /** Chave secreta do Gemini cadastrada exclusivamente via Wrangler Secret (nunca exposta ao navegador) */

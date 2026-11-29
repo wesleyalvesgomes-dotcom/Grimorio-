@@ -24,7 +24,7 @@ export function createEmptyMapState(gridSizePx = 48, gridVisible = true): MapSta
     width: DEFAULT_MAP_WIDTH,
     height: DEFAULT_MAP_HEIGHT,
     backgroundImageUrl: null,
-    backgroundOpacity: 0.72,
+    backgroundOpacity: 1,
     gridVisible,
     gridSizePx,
     snapToGrid: true,

@@ -218,21 +218,148 @@ function createArcaneCircleTexture(maxAnisotropy: number): THREE.CanvasTexture {
 }
 
 /**
- * Sombra de contato radial suave sob as bases das miniaturas 3D.
+ * Sombra de contato radial em dois estágios (oclusão ambiental próxima + penumbra suave)
+ * sob as bases circulares das miniaturas 3D para ancoragem realista no piso.
  */
 function createContactShadowTexture(): THREE.CanvasTexture {
-  const size = 128;
+  const size = 256;
   const [canvas, ctx] = makeCanvas(size);
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 10, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
-  grad.addColorStop(0.6, 'rgba(0, 0, 0, 0.34)');
-  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  const half = size / 2;
+  const grad = ctx.createRadialGradient(half, half, 6, half, half, half);
+  grad.addColorStop(0, 'rgba(3, 2, 7, 0.94)');
+  grad.addColorStop(0.38, 'rgba(3, 2, 7, 0.88)');
+  grad.addColorStop(0.54, 'rgba(4, 3, 9, 0.56)');
+  grad.addColorStop(0.74, 'rgba(4, 3, 9, 0.22)');
+  grad.addColorStop(0.9, 'rgba(4, 3, 9, 0.06)');
+  grad.addColorStop(1, 'rgba(4, 3, 9, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
   return tex;
+}
+
+export interface MapSurfaceDetailMaps {
+  bumpMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+/**
+ * Deriva mapas lineares sutis de relevo (bump) e rugosidade (roughness) diretamente
+ * a partir da imagem original do cenário, preservando integralmente a arte enquanto
+ * realça juntas de pedra, paredes, baús e reflexos das tochas.
+ */
+export function createMapSurfaceDetailMaps(
+  image: CanvasImageSource | undefined,
+  maxAnisotropy: number
+): MapSurfaceDetailMaps | null {
+  if (!image) return null;
+
+  const rawW =
+    'naturalWidth' in image && typeof image.naturalWidth === 'number' && image.naturalWidth > 0
+      ? image.naturalWidth
+      : 'width' in image && typeof image.width === 'number'
+        ? image.width
+        : 0;
+  const rawH =
+    'naturalHeight' in image && typeof image.naturalHeight === 'number' && image.naturalHeight > 0
+      ? image.naturalHeight
+      : 'height' in image && typeof image.height === 'number'
+        ? image.height
+        : 0;
+
+  if (rawW < 16 || rawH < 16) return null;
+
+  const scale = Math.min(1, 1024 / Math.max(rawW, rawH));
+  const w = Math.max(32, Math.round(rawW * scale));
+  const h = Math.max(32, Math.round(rawH * scale));
+
+  try {
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = w;
+    srcCanvas.height = h;
+    const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+    if (!srcCtx) return null;
+    srcCtx.drawImage(image, 0, 0, w, h);
+    const srcData = srcCtx.getImageData(0, 0, w, h).data;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = w;
+    bumpCanvas.height = h;
+    const bumpCtx = bumpCanvas.getContext('2d');
+
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = w;
+    roughCanvas.height = h;
+    const roughCtx = roughCanvas.getContext('2d');
+
+    if (!bumpCtx || !roughCtx) return null;
+
+    const bumpImg = bumpCtx.createImageData(w, h);
+    const roughImg = roughCtx.createImageData(w, h);
+    const bOut = bumpImg.data;
+    const rOut = roughImg.data;
+
+    for (let i = 0; i < srcData.length; i += 4) {
+      const r = srcData[i];
+      const g = srcData[i + 1];
+      const b = srcData[i + 2];
+      // Luminância perceptiva normalizada (0..1)
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      // Saturação aproximada para destacar água/metais/runas com leve brilho especular
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const chroma = (maxC - minC) / 255;
+
+      // Relevo: fendas escuras afundam, bordas iluminadas de pedras e objetos se elevam
+      const heightVal = Math.max(0, Math.min(255, Math.round(Math.pow(lum, 0.82) * 255)));
+      bOut[i] = heightVal;
+      bOut[i + 1] = heightVal;
+      bOut[i + 2] = heightVal;
+      bOut[i + 3] = 255;
+
+      // Rugosidade: fendas foscas (~0.96), pedras polidas/água/baús mais responsivos à luz (~0.56..0.78)
+      const smoothFactor = Math.min(1, lum * 0.62 + chroma * 0.48);
+      const roughNorm = 0.96 - smoothFactor * 0.36;
+      const roughVal = Math.max(125, Math.min(250, Math.round(roughNorm * 255)));
+      rOut[i] = roughVal;
+      rOut[i + 1] = roughVal;
+      rOut[i + 2] = roughVal;
+      rOut[i + 3] = 255;
+    }
+
+    bumpCtx.putImageData(bumpImg, 0, 0);
+    roughCtx.putImageData(roughImg, 0, 0);
+
+    const aniso = Math.min(16, Math.max(1, maxAnisotropy));
+
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    bumpMap.colorSpace = THREE.NoColorSpace;
+    bumpMap.wrapS = THREE.ClampToEdgeWrapping;
+    bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+    bumpMap.anisotropy = aniso;
+    bumpMap.needsUpdate = true;
+
+    const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+    roughnessMap.colorSpace = THREE.NoColorSpace;
+    roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
+    roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
+    roughnessMap.anisotropy = aniso;
+    roughnessMap.needsUpdate = true;
+
+    return {
+      bumpMap,
+      roughnessMap,
+      dispose: () => {
+        bumpMap.dispose();
+        roughnessMap.dispose();
+      },
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

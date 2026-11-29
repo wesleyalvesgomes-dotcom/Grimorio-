@@ -233,7 +233,7 @@ function getMiniatureTexture(url: string): THREE.Texture {
 
   const tex = textureLoader.load(url);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 16;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -254,14 +254,17 @@ function createPoseMesh(
   const geo = new THREE.PlaneGeometry(spriteW, spriteH);
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
+    color: new THREE.Color('#ffffff'),
     emissiveMap: tex,
     emissive: new THREE.Color('#ffffff'),
-    emissiveIntensity: 0.24,
-    transparent: true,
-    alphaTest: 0.28,
-    side: THREE.DoubleSide,
-    roughness: 0.8,
-    metalness: 0.04,
+    emissiveIntensity: 0.08,
+    transparent: false,
+    alphaTest: 0.45,
+    depthWrite: true,
+    side: THREE.FrontSide,
+    roughness: 0.68,
+    metalness: 0.06,
+    envMapIntensity: 0.14,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -270,12 +273,35 @@ function createPoseMesh(
   mesh.rotation.x = -0.32;
   mesh.castShadow = true;
   mesh.receiveShadow = false;
+  mesh.userData = { baseOffsetX: offsetX, uvFlipped: false };
   mesh.customDepthMaterial = new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking,
     map: tex,
-    alphaTest: 0.35,
+    alphaTest: 0.45,
   });
   return mesh;
+}
+
+/**
+ * Espelha horizontalmente a arte da miniatura via coordenadas UV (sem escala negativa),
+ * mantendo o winding CCW e as normais sempre voltadas para a iluminação principal.
+ */
+function setPoseMeshHorizontalFlip(mesh: THREE.Mesh | undefined, flipped: boolean): void {
+  if (!mesh) return;
+  const baseOffsetX = typeof mesh.userData.baseOffsetX === 'number' ? mesh.userData.baseOffsetX : 0;
+  mesh.position.x = flipped ? -baseOffsetX : baseOffsetX;
+
+  if (mesh.userData.uvFlipped === flipped) return;
+  const uvAttr = mesh.geometry.getAttribute('uv');
+  if (uvAttr && uvAttr.count >= 4) {
+    // PlaneGeometry padrão tem UVs [0,1], [1,1], [0,0], [1,0]
+    uvAttr.setX(0, flipped ? 1 : 0);
+    uvAttr.setX(1, flipped ? 0 : 1);
+    uvAttr.setX(2, flipped ? 1 : 0);
+    uvAttr.setX(3, flipped ? 0 : 1);
+    uvAttr.needsUpdate = true;
+  }
+  mesh.userData.uvFlipped = flipped;
 }
 
 /**
@@ -383,13 +409,19 @@ export function applyMiniatureCombatFacing(handle: MiniatureHandle, combatYaw: n
       ? handle.rearNativeFacing
       : handle.frontNativeFacing;
 
-  // Espelha em X quando a direção desejada diverge da orientação natural da pose ativa
+  // Espelha horizontalmente via UV quando a direção desejada diverge da orientação natural,
+  // preservando escala positiva e iluminação frontal consistente em todos os ângulos
   const flipSign = desiredScreenDir * activeNativeFacing;
-  handle.bodyPivot.scale.x = flipSign;
+  handle.bodyPivot.scale.x = 1;
+  setPoseMeshHorizontalFlip(handle.frontMesh, desiredScreenDir * handle.frontNativeFacing < 0);
+  if (handle.rearMesh && handle.rearNativeFacing) {
+    setPoseMeshHorizontalFlip(handle.rearMesh, desiredScreenDir * handle.rearNativeFacing < 0);
+  }
 
   // Sutil ângulo de profundidade acompanhando a linha de combate sem perder volume visual
   const profileYaw = -cosYaw * 0.14 * desiredScreenDir;
   handle.bodyPivot.rotation.y = profileYaw;
+  void flipSign;
 }
 
 /**
@@ -418,75 +450,79 @@ export function buildMiniature3D(
           ? '#EAB848'
           : '#C084FC';
 
-  // 1. Sombra de contato suave no piso ilustrado
+  // 1. Sombra de contato realista (AO) ancorando firmemente a base ao piso ilustrado
   const contactShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(baseRadius * 2.85, baseRadius * 2.85),
+    new THREE.PlaneGeometry(baseRadius * 3.0, baseRadius * 3.0),
     new THREE.MeshBasicMaterial({
       map: contactShadowTex,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.9,
       depthWrite: false,
     })
   );
   contactShadow.rotation.x = -Math.PI / 2;
-  contactShadow.position.y = 0.008;
+  contactShadow.position.y = 0.006;
   group.add(contactShadow);
 
-  // 2. Base circular 3D chanfrada de RPG + anel de facção + seta direcional de combate
+  // 2. Base circular 3D chanfrada de pedra escura + aro metálico embutido + seta direcional
   const facingBasePivot = new THREE.Group();
   group.add(facingBasePivot);
 
   const plinth = new THREE.Mesh(
-    new THREE.CylinderGeometry(baseRadius * 0.94, baseRadius * 1.06, 0.1, 32),
+    new THREE.CylinderGeometry(baseRadius * 0.94, baseRadius * 1.08, 0.085, 32),
     new THREE.MeshStandardMaterial({
-      color: '#191526',
-      roughness: 0.62,
-      metalness: 0.38,
+      color: '#17161F',
+      roughness: 0.72,
+      metalness: 0.24,
+      envMapIntensity: 0.3,
     })
   );
-  plinth.position.y = 0.05;
+  plinth.position.y = 0.0425;
   plinth.castShadow = true;
   plinth.receiveShadow = true;
   facingBasePivot.add(plinth);
 
   const innerStone = new THREE.Mesh(
-    new THREE.CylinderGeometry(baseRadius * 0.84, baseRadius * 0.88, 0.025, 28),
+    new THREE.CylinderGeometry(baseRadius * 0.85, baseRadius * 0.9, 0.02, 28),
     new THREE.MeshStandardMaterial({
-      color: '#2A233D',
-      roughness: 0.78,
-      metalness: 0.2,
+      color: '#232430',
+      roughness: 0.86,
+      metalness: 0.1,
+      envMapIntensity: 0.2,
     })
   );
-  innerStone.position.y = 0.1;
+  innerStone.position.y = 0.086;
   innerStone.receiveShadow = true;
   facingBasePivot.add(innerStone);
 
   const baseGlowRing = new THREE.Mesh(
-    new THREE.TorusGeometry(baseRadius * 0.99, 0.045, 12, 36),
+    new THREE.TorusGeometry(baseRadius * 0.99, 0.032, 12, 36),
     new THREE.MeshStandardMaterial({
       color: ringColor,
       emissive: ringColor,
-      emissiveIntensity: isSelected ? 1.65 : isActiveTurn ? 1.4 : 0.85,
-      roughness: 0.28,
+      emissiveIntensity: isSelected ? 1.15 : isActiveTurn ? 0.92 : 0.42,
+      roughness: 0.34,
       metalness: 0.45,
+      envMapIntensity: 0.4,
     })
   );
   baseGlowRing.rotation.x = Math.PI / 2;
-  baseGlowRing.position.y = 0.068;
+  baseGlowRing.position.y = 0.052;
   facingBasePivot.add(baseGlowRing);
 
   const facingNotch = new THREE.Mesh(
-    new THREE.ConeGeometry(0.11, 0.2, 3),
+    new THREE.ConeGeometry(0.095, 0.18, 3),
     new THREE.MeshStandardMaterial({
       color: isSelected ? '#FDE047' : ringColor,
       emissive: isSelected ? '#FACC15' : ringColor,
-      emissiveIntensity: 1.0,
-      roughness: 0.35,
-      metalness: 0.5,
+      emissiveIntensity: isSelected ? 0.95 : 0.48,
+      roughness: 0.36,
+      metalness: 0.48,
+      envMapIntensity: 0.4,
     })
   );
   facingNotch.rotation.x = Math.PI / 2;
-  facingNotch.position.set(0, 0.07, baseRadius * 1.12);
+  facingNotch.position.set(0, 0.056, baseRadius * 1.12);
   facingBasePivot.add(facingNotch);
 
   // Para objetos de cenário (props) da Biblioteca do Grimório, oculta a base circular de combate
@@ -498,22 +534,22 @@ export function buildMiniature3D(
   }
 
   const selectionRing = new THREE.Mesh(
-    new THREE.RingGeometry(baseRadius * 1.15, baseRadius * 1.32, 36),
+    new THREE.RingGeometry(baseRadius * 1.14, baseRadius * 1.28, 36),
     new THREE.MeshBasicMaterial({
-      color: isSelected ? '#FACC15' : '#A855F7',
+      color: isSelected ? '#FACC15' : '#EAB848',
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: isSelected || isActiveTurn ? 0.92 : 0.0,
+      opacity: isSelected ? 0.86 : isActiveTurn ? 0.72 : 0.0,
       depthWrite: false,
     })
   );
   selectionRing.rotation.x = -Math.PI / 2;
-  selectionRing.position.y = 0.02;
+  selectionRing.position.y = 0.015;
   group.add(selectionRing);
 
   // 3. Figura Estilizada Mark of the Deep (asset individual IA ou pose frontal + traseira)
   const bodyPivot = new THREE.Group();
-  bodyPivot.position.y = token.isProp ? 0.02 : 0.1;
+  bodyPivot.position.y = token.isProp ? 0.015 : 0.085;
   group.add(bodyPivot);
 
   let magicOrb: THREE.Object3D | undefined;
@@ -607,17 +643,17 @@ export function buildMiniature3D(
     if (archetype === 'mage' || archetype === 'necromancer') {
       const auraColor = archetype === 'mage' ? '#38BDF8' : '#C084FC';
       const auraDisc = new THREE.Mesh(
-        new THREE.RingGeometry(baseRadius * 0.52, baseRadius * 0.85, 28),
+        new THREE.RingGeometry(baseRadius * 0.64, baseRadius * 0.8, 28),
         new THREE.MeshBasicMaterial({
           color: auraColor,
           side: THREE.DoubleSide,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0.24,
           depthWrite: false,
         })
       );
       auraDisc.rotation.x = -Math.PI / 2;
-      auraDisc.position.y = 0.025;
+      auraDisc.position.y = 0.022;
       bodyPivot.add(auraDisc);
       magicOrb = auraDisc;
     }
@@ -633,13 +669,14 @@ export function buildMiniature3D(
   hitProxy.userData = { tokenId: token.id };
   group.add(hitProxy);
 
-  // Transparência sutil para miniaturas ocultas visíveis somente ao Mestre
+  // Transparência sutil apenas para miniaturas ocultas visíveis somente ao Mestre
   if (!token.visibleToPlayers) {
     group.traverse((child) => {
       const m = (child as THREE.Mesh).material;
       if (m && !Array.isArray(m) && m !== hitProxy.material && m !== selectionRing.material) {
         m.transparent = true;
         m.opacity = Math.min(m.opacity ?? 1, 0.58);
+        m.needsUpdate = true;
       }
     });
   }
