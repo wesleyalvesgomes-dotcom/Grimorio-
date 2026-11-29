@@ -11,9 +11,9 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "cf:dev": "npm run build && npx wrangler dev",
-    "cf:deploy": "npm run build && npx wrangler deploy",
-    "cf:d1:migrate:local": "npx wrangler d1 migrations apply grimorio-db --local",
-    "cf:d1:migrate:remote": "npx wrangler d1 migrations apply grimorio-db --remote"
+    "cf:deploy": "npm run build && npx wrangler d1 migrations apply DB --remote && npx wrangler deploy",
+    "cf:d1:migrate:local": "npx wrangler d1 migrations apply DB --local",
+    "cf:d1:migrate:remote": "npx wrangler d1 migrations apply DB --remote"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

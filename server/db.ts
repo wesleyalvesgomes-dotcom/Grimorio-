@@ -30,6 +30,7 @@ db.exec(`
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'player' CHECK (role IN ('gm', 'player')),
     created_at TEXT NOT NULL
   );
 
@@ -148,6 +149,12 @@ db.exec(`
 const sessionColumns = db.prepare(`PRAGMA table_info(sessions)`).all() as Array<{ name: string }>;
 if (!sessionColumns.some((col) => col.name === 'map_json')) {
   db.exec(`ALTER TABLE sessions ADD COLUMN map_json TEXT NOT NULL DEFAULT ''`);
+}
+
+// Migração segura para tipo de usuário (mestre ou jogador) em bancos locais já existentes
+const userColumns = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
+if (!userColumns.some((col) => col.name === 'role')) {
+  db.exec(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'player' CHECK (role IN ('gm', 'player'))`);
 }
 
 // Migração segura para regras da campanha controladas pelo Mestre (D&D 2024 · SRD 5.2.1)

@@ -59,13 +59,13 @@ export function resolveUserFromToken(rawToken: string): { user: User; tokenHash:
 
   const row = db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.created_at, s.expires_at
+      `SELECT u.id, u.name, u.email, u.role, u.created_at, s.expires_at
        FROM auth_sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
     )
     .get(tokenHash) as
-    | { id: string; name: string; email: string; created_at: string; expires_at: string }
+    | { id: string; name: string; email: string; role?: string; created_at: string; expires_at: string }
     | undefined;
 
   if (!row) return null;
@@ -81,6 +81,7 @@ export function resolveUserFromToken(rawToken: string): { user: User; tokenHash:
       id: row.id,
       name: row.name,
       email: row.email,
+      role: row.role === 'gm' ? 'gm' : 'player',
       createdAt: row.created_at,
     },
   };

@@ -21,6 +21,7 @@ export function AuthLanding({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [role, setRole] = useState<'gm' | 'player'>('player');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
@@ -38,7 +39,7 @@ export function AuthLanding({
     try {
       const response =
         mode === 'register'
-          ? await api.auth.register({ name, email, password })
+          ? await api.auth.register({ name, email, password, role })
           : await api.auth.login({ email, password });
 
       setAuthToken(response.token);
@@ -225,25 +226,57 @@ export function AuthLanding({
 
                 <form onSubmit={handleSubmit} className="space-y-4">
                   {mode === 'register' && (
-                    <div>
-                      <label
-                        htmlFor="auth-name"
-                        className="block text-sm font-medium text-[#D8D1E2] mb-1.5"
-                      >
-                        Nome de exibição
-                      </label>
-                      <input
-                        id="auth-name"
-                        type="text"
-                        required
-                        minLength={2}
-                        maxLength={60}
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="Como o grupo verá você na mesa"
-                        className="w-full px-3.5 py-2.5 rounded-lg bg-[#0E0C15] border border-[#2C2640] text-sm text-[#F6F1E6] placeholder-[#6E6680] focus:border-[#D8B45E] focus:outline-none"
-                      />
-                    </div>
+                    <>
+                      <div>
+                        <label
+                          htmlFor="auth-name"
+                          className="block text-sm font-medium text-[#D8D1E2] mb-1.5"
+                        >
+                          Nome de exibição
+                        </label>
+                        <input
+                          id="auth-name"
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={60}
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          placeholder="Como o grupo verá você na mesa"
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#0E0C15] border border-[#2C2640] text-sm text-[#F6F1E6] placeholder-[#6E6680] focus:border-[#D8B45E] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <span className="block text-sm font-medium text-[#D8D1E2] mb-1.5">
+                          Tipo de conta
+                        </span>
+                        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0D0B14] border border-[#241F33]">
+                          <button
+                            type="button"
+                            onClick={() => setRole('player')}
+                            className={`py-2 px-3 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                              role === 'player'
+                                ? 'bg-[#252038] text-[#F0D999]'
+                                : 'text-[#A99EC0] hover:text-[#EAE6DF]'
+                            }`}
+                          >
+                            Jogador
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRole('gm')}
+                            className={`py-2 px-3 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                              role === 'gm'
+                                ? 'bg-[#252038] text-[#F0D999]'
+                                : 'text-[#A99EC0] hover:text-[#EAE6DF]'
+                            }`}
+                          >
+                            Mestre
+                          </button>
+                        </div>
+                      </div>
+                    </>
                   )}
 
                   <div>
@@ -276,11 +309,11 @@ export function AuthLanding({
                       id="auth-password"
                       type="password"
                       required
-                      minLength={6}
+                      minLength={mode === 'register' ? 8 : 1}
                       maxLength={128}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === 'register' ? 'Mínimo de 6 caracteres' : 'Sua senha'}
+                      placeholder={mode === 'register' ? 'Mínimo de 8 caracteres' : 'Sua senha'}
                       className="w-full px-3.5 py-2.5 rounded-lg bg-[#0E0C15] border border-[#2C2640] text-sm text-[#F6F1E6] placeholder-[#6E6680] focus:border-[#D8B45E] focus:outline-none"
                     />
                   </div>

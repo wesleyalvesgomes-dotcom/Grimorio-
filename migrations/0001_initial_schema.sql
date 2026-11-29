@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'player' CHECK (role IN ('gm', 'player')),
   created_at TEXT NOT NULL
 );
 
@@ -136,7 +137,7 @@ CREATE TABLE IF NOT EXISTS session_maps (
   width INTEGER NOT NULL DEFAULT 1440,
   height INTEGER NOT NULL DEFAULT 912,
   background_image_url TEXT,
-  background_opacity REAL NOT NULL DEFAULT 0.72,
+  background_opacity REAL NOT NULL DEFAULT 1.0,
   grid_visible INTEGER NOT NULL DEFAULT 1,
   grid_size_px INTEGER NOT NULL DEFAULT 48,
   snap_to_grid INTEGER NOT NULL DEFAULT 1,
@@ -241,6 +242,8 @@ CREATE TABLE IF NOT EXISTS grimoire_library_assets (
 );
 
 -- Índices para consultas rápidas no D1
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_campaign_members_user ON campaign_members(user_id);

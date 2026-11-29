@@ -76,6 +76,7 @@ import {
   syncCharacterNormalizedTables,
   syncMapNormalizedTables,
 } from './sanitize';
+import { ensureD1Schema } from './schema';
 import type { D1Database, WorkerEnv, WorkerExecutionContext } from './types';
 
 const VALID_DICE: Record<DieType, number> = {
@@ -371,13 +372,31 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   const pathname = url.pathname;
   const method = request.method.toUpperCase();
 
-  // Diagnóstico seguro (não expõe chaves ou credenciais)
+  // Diagnóstico seguro (verifica conexão real com o D1 sem expor chaves ou credenciais)
   if (method === 'GET' && pathname === '/api/health') {
+    let dbConnected = false;
+    let usersTableReady = false;
+
+    if (env.DB) {
+      try {
+        await ensureD1Schema(env.DB);
+        const probe = await env.DB.prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'`
+        ).first<{ name: string }>();
+        dbConnected = true;
+        usersTableReady = probe?.name === 'users';
+      } catch (err) {
+        console.error('[grimorio-vtt] Falha ao verificar banco D1 em /api/health:', err);
+      }
+    }
+
     return jsonResponse({
-      status: 'ok',
+      status: dbConnected && usersTableReady ? 'ok' : 'degraded',
       runtime: 'cloudflare-workers',
       bindings: {
         db: Boolean(env.DB),
+        dbConnected,
+        usersTableReady,
         staticAssets: Boolean(env.ASSETS),
         geminiConfigured: isGeminiConfigured(env),
       },
@@ -391,12 +410,20 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     );
   }
 
+  await ensureD1Schema(env.DB);
+
   // ------------------------- AUTENTICAÇÃO -------------------------
   if (method === 'POST' && pathname === '/api/auth/register') {
-    const body = await parseJsonBody<{ name?: string; email?: string; password?: string }>(request);
+    const body = await parseJsonBody<{
+      name?: string;
+      email?: string;
+      password?: string;
+      role?: string;
+    }>(request);
     const name = String(body.name ?? '').trim();
     const email = String(body.email ?? '').trim().toLowerCase();
     const password = String(body.password ?? '');
+    const rawRole = typeof body.role === 'string' ? body.role.trim().toLowerCase() : 'player';
 
     if (name.length < 2 || name.length > 60) {
       return errorResponse('Informe um nome entre 2 e 60 caracteres.', 400);
@@ -407,6 +434,10 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     if (password.length < 8 || password.length > 128) {
       return errorResponse('A senha deve ter pelo menos 8 caracteres.', 400);
     }
+    if (rawRole !== 'gm' && rawRole !== 'player') {
+      return errorResponse('Tipo de usuário inválido. Selecione Mestre ou Jogador.', 400);
+    }
+    const role: CampaignRole = rawRole;
 
     const existing = await env.DB.prepare(`SELECT id FROM users WHERE email = ?`)
       .bind(email)
@@ -419,17 +450,26 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     const createdAt = new Date().toISOString();
     const passwordHash = await hashPassword(password);
 
-    await env.DB.prepare(
-      `INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)`
-    )
-      .bind(id, name, email, passwordHash, createdAt)
-      .run();
+    try {
+      await env.DB.prepare(
+        `INSERT INTO users (id, name, email, password_hash, role, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+        .bind(id, name, email, passwordHash, role, createdAt)
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/unique/i.test(msg)) {
+        return errorResponse('Já existe uma conta cadastrada com este e-mail.', 409);
+      }
+      throw err;
+    }
 
     const token = await createAuthSession(env.DB, id);
     return jsonResponse(
       {
         token,
-        user: { id, name, email, createdAt },
+        user: { id, name, email, role, createdAt },
       },
       201
     );
@@ -445,7 +485,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     }
 
     const row = await env.DB.prepare(
-      `SELECT id, name, email, password_hash, created_at FROM users WHERE email = ?`
+      `SELECT id, name, email, password_hash, role, created_at FROM users WHERE email = ?`
     )
       .bind(email)
       .first<{
@@ -453,6 +493,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         name: string;
         email: string;
         password_hash: string;
+        role?: string;
         created_at: string;
       }>();
 
@@ -467,6 +508,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
         id: row.id,
         name: row.name,
         email: row.email,
+        role: row.role === 'gm' ? 'gm' : 'player',
         createdAt: row.created_at,
       },
     });
@@ -1764,13 +1806,20 @@ export default {
       try {
         return await handleApiRequest(request, env);
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Erro interno no servidor do Grimório VTT.';
-        const status =
-          message.includes('JSON') || message.includes('inválid') || message.includes('limite')
-            ? 400
-            : 500;
-        return errorResponse(message, status);
+        console.error('[grimorio-vtt] Erro na rota da API:', url.pathname, err);
+        const rawMessage = err instanceof Error ? err.message : '';
+        const isClientValidationError =
+          rawMessage.includes('JSON') ||
+          rawMessage.includes('inválid') ||
+          rawMessage.includes('limite') ||
+          rawMessage.includes('Imagem');
+        if (isClientValidationError) {
+          return errorResponse(rawMessage, 400);
+        }
+        return errorResponse(
+          'Erro interno ao processar a solicitação no banco de dados. Tente novamente.',
+          500
+        );
       }
     }
 

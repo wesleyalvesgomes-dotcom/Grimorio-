@@ -489,6 +489,7 @@ app.post('/api/auth/register', (req, res) => {
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const rawRole = typeof req.body?.role === 'string' ? req.body.role.trim().toLowerCase() : 'player';
 
   if (name.length < 2 || name.length > 60) {
     res.status(400).json({ error: 'Informe um nome entre 2 e 60 caracteres.' });
@@ -498,10 +499,15 @@ app.post('/api/auth/register', (req, res) => {
     res.status(400).json({ error: 'Informe um endereço de e-mail válido.' });
     return;
   }
-  if (password.length < 6 || password.length > 128) {
-    res.status(400).json({ error: 'A senha deve conter pelo menos 6 caracteres.' });
+  if (password.length < 8 || password.length > 128) {
+    res.status(400).json({ error: 'A senha deve conter pelo menos 8 caracteres.' });
     return;
   }
+  if (rawRole !== 'gm' && rawRole !== 'player') {
+    res.status(400).json({ error: 'Tipo de usuário inválido. Selecione Mestre ou Jogador.' });
+    return;
+  }
+  const role: CampaignRole = rawRole;
 
   const existing = db.prepare(`SELECT id FROM users WHERE email = ?`).get(email);
   if (existing) {
@@ -514,14 +520,14 @@ app.post('/api/auth/register', (req, res) => {
   const passwordHash = hashPassword(password);
 
   db.prepare(
-    `INSERT INTO users (id, name, email, password_hash, created_at)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(id, name, email, passwordHash, createdAt);
+    `INSERT INTO users (id, name, email, password_hash, role, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(id, name, email, passwordHash, role, createdAt);
 
   const token = createAuthSession(id);
   res.status(201).json({
     token,
-    user: { id, name, email, createdAt },
+    user: { id, name, email, role, createdAt },
   });
 });
 
@@ -535,9 +541,16 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   const userRow = db
-    .prepare(`SELECT id, name, email, password_hash, created_at FROM users WHERE email = ?`)
+    .prepare(`SELECT id, name, email, password_hash, role, created_at FROM users WHERE email = ?`)
     .get(email) as
-    | { id: string; name: string; email: string; password_hash: string; created_at: string }
+    | {
+        id: string;
+        name: string;
+        email: string;
+        password_hash: string;
+        role?: string;
+        created_at: string;
+      }
     | undefined;
 
   if (!userRow || !verifyPassword(password, userRow.password_hash)) {
@@ -552,6 +565,7 @@ app.post('/api/auth/login', (req, res) => {
       id: userRow.id,
       name: userRow.name,
       email: userRow.email,
+      role: userRow.role === 'gm' ? 'gm' : 'player',
       createdAt: userRow.created_at,
     },
   });

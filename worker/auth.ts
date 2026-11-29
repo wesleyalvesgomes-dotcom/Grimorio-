@@ -143,7 +143,7 @@ export async function authenticateRequest(
   const tokenHash = await sha256Hex(rawToken);
   const row = await db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.created_at, s.expires_at
+      `SELECT u.id, u.name, u.email, u.role, u.created_at, s.expires_at
        FROM auth_sessions s
        INNER JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
@@ -153,6 +153,7 @@ export async function authenticateRequest(
       id: string;
       name: string;
       email: string;
+      role?: string;
       created_at: string;
       expires_at: string;
     }>();
@@ -168,6 +169,7 @@ export async function authenticateRequest(
     id: row.id,
     name: row.name,
     email: row.email,
+    role: row.role === 'gm' ? 'gm' : 'player',
     createdAt: row.created_at,
   };
 
