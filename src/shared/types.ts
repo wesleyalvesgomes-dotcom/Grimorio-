@@ -253,10 +253,88 @@ export interface MapToken {
   customNativeFacing?: 1 | -1;
   /** Indica objeto de cenário (prop) sem anel tático de combate */
   isProp?: boolean;
+  /** Pontos de vida sincronizados na miniatura (útil para monstros e heróis) */
+  hpCurrent?: number;
+  hpMax?: number;
+  /** Classe de Armadura usada para resolução real de ataques */
+  armorClass?: number;
+  /** Indica miniatura derrotada (0 PV) — permanece caída no tabuleiro até ser curada */
+  defeated?: boolean;
   /** Controle explícito do Mestre sobre visibilidade aos jogadores */
   visibleToPlayers: boolean;
   /** Nota privada do Mestre — removida antes de enviar ao jogador */
   gmNote?: string;
+}
+
+export type CombatActionKind =
+  | 'sword_attack'
+  | 'spell_cast'
+  | 'shield_defend'
+  | 'monster_attack'
+  | 'damage_reaction';
+
+export type CombatAnimationType =
+  | 'sword_attack'
+  | 'spell_cast'
+  | 'shield_defend'
+  | 'take_damage'
+  | 'monster_attack'
+  | 'defeated';
+
+export type CombatOutcome =
+  | 'hit'
+  | 'miss'
+  | 'blocked'
+  | 'defend'
+  | 'defeated'
+  | 'damage';
+
+export type CombatWeaponStyle =
+  | 'sword'
+  | 'dual_daggers'
+  | 'axe'
+  | 'spear'
+  | 'magic'
+  | 'shield';
+
+export interface CombatActionPayload {
+  attackerTokenId: string;
+  targetTokenId?: string;
+  actionType: CombatActionKind;
+  /** Estilo de arma equipado na ficha para selecionar o movimento específico de ataque/defesa */
+  weaponStyle?: CombatWeaponStyle;
+  attackBonus?: number;
+  damageDiceCount?: number;
+  damageDieSides?: number;
+  damageBonus?: number;
+  /** Dano direto aplicado pelo Mestre (usado apenas em damage_reaction) */
+  forcedDamage?: number;
+  label?: string;
+  vfxColor?: string;
+}
+
+export interface CombatActionEvent {
+  id: string;
+  sessionId: string;
+  createdAt: string;
+  attackerTokenId: string;
+  attackerName: string;
+  attackerAnimation: CombatAnimationType;
+  /** Estilo de arma sincronizado (espada, duas adagas, machado, lança, magia ou escudo) */
+  weaponStyle?: CombatWeaponStyle;
+  targetTokenId?: string;
+  targetName?: string;
+  targetAnimation?: 'take_damage' | 'shield_defend' | 'defeated';
+  outcome: CombatOutcome;
+  attackRoll?: number;
+  attackTotal?: number;
+  targetAc?: number;
+  damage?: number;
+  targetHpAfter?: number;
+  targetHpMax?: number;
+  label: string;
+  vfxColor?: string;
+  gmOnly?: boolean;
 }
 
 export interface FogRevealZone {
@@ -283,6 +361,8 @@ export interface MapState {
   combatRound?: number;
   /** ID do token com o turno ativo na ordem de iniciativa */
   activeTurnTokenId?: string | null;
+  /** Última ação de combate resolvida e sincronizada para reproduzir animação 3D em todos os clientes */
+  lastCombatAction?: CombatActionEvent | null;
   updatedAt: string;
 }
 

@@ -15,6 +15,7 @@ import type {
   CampaignRole,
   Character,
   ChatMessage,
+  CombatActionEvent,
   DiceRollRecord,
   MapState,
   RoomParticipant,
@@ -255,6 +256,36 @@ export class RealtimeHub {
         type: 'dice:rolled',
         roll,
       });
+    }
+  }
+
+  public broadcastCombatAction(
+    sessionId: string,
+    combatAction: CombatActionEvent,
+    fullMapState: MapState
+  ): void {
+    const room = this.rooms.get(sessionId);
+    if (!room) return;
+    for (const client of room) {
+      if (client.role === 'gm') {
+        this.send(client.ws, {
+          type: 'combat:action',
+          combatAction,
+        });
+        continue;
+      }
+      if (combatAction.gmOnly) continue;
+      const safeMap = sanitizeMapStateForPlayer(fullMapState, client.userId);
+      const visibleIds = new Set(safeMap.tokens.map((t) => t.id));
+      const attackerVisible = visibleIds.has(combatAction.attackerTokenId);
+      const targetVisible =
+        !combatAction.targetTokenId || visibleIds.has(combatAction.targetTokenId);
+      if (attackerVisible && targetVisible) {
+        this.send(client.ws, {
+          type: 'combat:action',
+          combatAction,
+        });
+      }
     }
   }
 

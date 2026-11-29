@@ -15,6 +15,7 @@ import {
   sanitizeIncomingMapState,
   sanitizeMapStateForPlayer,
 } from '../src/shared/mapUtils';
+import { resolveCombatAction } from '../src/shared/combatUtils';
 import {
   createDefaultCharacterSheet,
   isValidRuleSystemId,
@@ -31,6 +32,9 @@ import type {
   Character,
   CharacterSheetData,
   ChatMessage,
+  CombatActionKind,
+  CombatActionPayload,
+  CombatWeaponStyle,
   DiceRollRecord,
   DieType,
   GrimoireAiModelId,
@@ -1469,6 +1473,252 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     };
 
     return jsonResponse({ message }, 201);
+  }
+
+  // POST /api/sessions/:sessionId/combat-action (Ação de combate 3D sincronizada via D1)
+  const combatActionMatch = /^\/api\/sessions\/([^/]+)\/combat-action$/.exec(pathname);
+  if (method === 'POST' && combatActionMatch) {
+    const sessionId = combatActionMatch[1];
+    const sessionRow = await env.DB.prepare(`SELECT * FROM sessions WHERE id = ?`)
+      .bind(sessionId)
+      .first<SessionRow>();
+    if (!sessionRow) return errorResponse('Sessão não encontrada.', 404);
+
+    const role = await getMemberRole(env.DB, sessionRow.campaign_id, user.id);
+    if (!role) return errorResponse('Você não participa desta campanha.', 403);
+
+    const body = await parseJsonBody<Partial<CombatActionPayload>>(request);
+    const validActionTypes: CombatActionKind[] = [
+      'sword_attack',
+      'spell_cast',
+      'shield_defend',
+      'monster_attack',
+      'damage_reaction',
+    ];
+    const actionType = String(body.actionType ?? '') as CombatActionKind;
+    if (!validActionTypes.includes(actionType)) {
+      return errorResponse('Tipo de ação de combate inválido.', 400);
+    }
+
+    const attackerTokenId = String(body.attackerTokenId ?? '').trim();
+    if (!attackerTokenId) {
+      return errorResponse('Miniatura de origem obrigatória.', 400);
+    }
+
+    const fullMap = parseSessionMap(sessionRow);
+    const attackerToken = fullMap.tokens.find((t) => t.id === attackerTokenId);
+    if (!attackerToken) {
+      return errorResponse('Miniatura de origem não encontrada no tabuleiro.', 404);
+    }
+
+    if (role !== 'gm') {
+      if (actionType === 'damage_reaction' || actionType === 'monster_attack') {
+        return errorResponse('Apenas o Mestre pode executar esta ação de combate.', 403);
+      }
+      if (attackerToken.kind !== 'pc' || attackerToken.ownerUserId !== user.id) {
+        return errorResponse(
+          'Você só pode executar ações de combate com seu próprio personagem.',
+          403
+        );
+      }
+    }
+
+    const charRowsResult = await env.DB.prepare(
+      `SELECT c.*, u.name AS owner_name
+       FROM characters c
+       JOIN users u ON u.id = c.owner_user_id
+       WHERE c.campaign_id = ?`
+    )
+      .bind(sessionRow.campaign_id)
+      .all<CharacterRow>();
+    const characters = (charRowsResult.results ?? []).map(mapCharacterRow);
+
+    const validWeaponStyles: CombatWeaponStyle[] = [
+      'sword',
+      'dual_daggers',
+      'axe',
+      'spear',
+      'magic',
+      'shield',
+    ];
+    const rawWeaponStyle =
+      typeof body.weaponStyle === 'string' &&
+      validWeaponStyles.includes(body.weaponStyle as CombatWeaponStyle)
+        ? (body.weaponStyle as CombatWeaponStyle)
+        : undefined;
+
+    const payload: CombatActionPayload = {
+      attackerTokenId,
+      targetTokenId:
+        typeof body.targetTokenId === 'string' ? body.targetTokenId.trim() : undefined,
+      actionType,
+      weaponStyle: rawWeaponStyle,
+      attackBonus: Number.isFinite(Number(body.attackBonus))
+        ? Number(body.attackBonus)
+        : undefined,
+      damageDiceCount: Number.isFinite(Number(body.damageDiceCount))
+        ? Number(body.damageDiceCount)
+        : undefined,
+      damageDieSides: Number.isFinite(Number(body.damageDieSides))
+        ? Number(body.damageDieSides)
+        : undefined,
+      damageBonus: Number.isFinite(Number(body.damageBonus))
+        ? Number(body.damageBonus)
+        : undefined,
+      forcedDamage: Number.isFinite(Number(body.forcedDamage))
+        ? Number(body.forcedDamage)
+        : undefined,
+      label: typeof body.label === 'string' ? body.label.trim().slice(0, 64) : undefined,
+      vfxColor:
+        typeof body.vfxColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.vfxColor.trim())
+          ? body.vfxColor.trim()
+          : undefined,
+    };
+
+    const now = new Date().toISOString();
+    const actionId = generateId('cmb');
+    const resolved = resolveCombatAction({
+      sessionId,
+      actionId,
+      nowIso: now,
+      payload,
+      tokens: fullMap.tokens,
+      characters,
+      rollDie: (sides) => rollCryptographicDie(Math.max(2, sides)),
+    });
+
+    if (!resolved.ok) {
+      return errorResponse(resolved.error, resolved.status);
+    }
+
+    const {
+      combatAction,
+      updatedTokens,
+      updatedTargetCharacter,
+      diceRoll,
+      chatContent,
+      eventSummary,
+      gmOnly,
+    } = resolved.result;
+
+    const updatedMap: MapState = {
+      ...fullMap,
+      tokens: updatedTokens,
+      lastCombatAction: combatAction,
+      updatedAt: now,
+    };
+
+    await env.DB.prepare(`UPDATE sessions SET map_json = ?, updated_at = ? WHERE id = ?`)
+      .bind(JSON.stringify(updatedMap), now, sessionId)
+      .run();
+    await syncMapNormalizedTables(env.DB, sessionId, updatedMap, now);
+
+    let updatedCharacter: Character | undefined;
+    if (updatedTargetCharacter) {
+      const existingChar = characters.find((c) => c.id === updatedTargetCharacter.characterId);
+      if (existingChar) {
+        const nextResources = existingChar.sheet.resources.map((r) =>
+          r.key === 'hp' ? { ...r, current: updatedTargetCharacter.newHp } : r
+        );
+        const nextSheet: CharacterSheetData = {
+          ...existingChar.sheet,
+          resources: nextResources,
+        };
+        await env.DB.prepare(`UPDATE characters SET sheet_json = ?, updated_at = ? WHERE id = ?`)
+          .bind(JSON.stringify(nextSheet), now, existingChar.id)
+          .run();
+        updatedCharacter = {
+          ...existingChar,
+          sheet: nextSheet,
+          updatedAt: now,
+        };
+      }
+    }
+
+    let roll: DiceRollRecord | undefined;
+    if (diceRoll) {
+      const rollId = generateId('rol');
+      await env.DB.prepare(
+        `INSERT INTO dice_rolls (id, session_id, roller_id, roller_name, roller_role, die, count, modifier, results_json, total, label, is_secret_gm_roll, rolled_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          rollId,
+          sessionId,
+          user.id,
+          combatAction.attackerName,
+          role,
+          diceRoll.die,
+          diceRoll.count,
+          diceRoll.modifier,
+          JSON.stringify(diceRoll.individualResults),
+          diceRoll.total,
+          diceRoll.label,
+          gmOnly ? 1 : 0,
+          now
+        )
+        .run();
+      roll = {
+        id: rollId,
+        sessionId,
+        rollerId: user.id,
+        rollerName: combatAction.attackerName,
+        rollerRole: role,
+        die: diceRoll.die,
+        count: diceRoll.count,
+        modifier: diceRoll.modifier,
+        individualResults: diceRoll.individualResults,
+        total: diceRoll.total,
+        label: diceRoll.label,
+        isSecretGmRoll: gmOnly,
+        rolledAt: now,
+      };
+    }
+
+    let message: ChatMessage | undefined;
+    if (!gmOnly && chatContent) {
+      const msgId = generateId('msg');
+      await env.DB.prepare(
+        `INSERT INTO chat_messages (id, session_id, sender_id, sender_name, sender_role, content, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(msgId, sessionId, user.id, combatAction.attackerName, role, chatContent, now)
+        .run();
+      message = {
+        id: msgId,
+        sessionId,
+        senderId: user.id,
+        senderName: combatAction.attackerName,
+        senderRole: role,
+        content: chatContent,
+        createdAt: now,
+      };
+    }
+
+    const event = await logSessionEvent(env.DB, {
+      sessionId,
+      actorName: user.name,
+      actorRole: role,
+      category: 'combat',
+      summary: eventSummary,
+      gmOnly,
+    });
+
+    const safeMap = role === 'gm' ? updatedMap : sanitizeMapStateForPlayer(updatedMap, user.id);
+    return jsonResponse(
+      {
+        combatAction,
+        mapState: safeMap,
+        roll,
+        message,
+        event: role === 'gm' || !event.gmOnly ? event : undefined,
+        updatedCharacter:
+          updatedCharacter && (role === 'gm' || !updatedCharacter.isNpc)
+            ? updatedCharacter
+            : undefined,
+      },
+      201
+    );
   }
 
   // POST /api/sessions/:sessionId/rolls

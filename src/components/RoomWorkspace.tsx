@@ -14,6 +14,8 @@ import type {
   Character,
   CharacterSheetData,
   ChatMessage,
+  CombatActionEvent,
+  CombatActionPayload,
   DiceRollRecord,
   DieType,
   MapState,
@@ -70,6 +72,7 @@ export interface DemoRoomBindings {
     label?: string;
     isSecretGmRoll?: boolean;
   }) => Promise<DiceRollRecord>;
+  onCombatAction?: (payload: CombatActionPayload) => Promise<CombatActionEvent | null>;
 }
 
 interface RoomWorkspaceProps {
@@ -104,6 +107,7 @@ export function RoomWorkspace({
   const [messages, setMessages] = useState<ChatMessage[]>(demoBindings?.messages ?? []);
   const [diceRolls, setDiceRolls] = useState<DiceRollRecord[]>(demoBindings?.diceRolls ?? []);
   const [activeRollAnimation, setActiveRollAnimation] = useState<DiceRollRecord | null>(null);
+  const [activeCombatAction, setActiveCombatAction] = useState<CombatActionEvent | null>(null);
   const [campaignRules, setCampaignRules] = useState<CampaignDnd5eRules>(
     demoBindings?.campaignRules ?? campaign.rules ?? DEFAULT_CAMPAIGN_DND5E_RULES
   );
@@ -164,6 +168,12 @@ export function RoomWorkspace({
           break;
         case 'map:updated':
           setMapState(event.mapState);
+          if (event.mapState.lastCombatAction) {
+            setActiveCombatAction(event.mapState.lastCombatAction);
+          }
+          break;
+        case 'combat:action':
+          setActiveCombatAction(event.combatAction);
           break;
         case 'session:event':
           setEvents((prev) => {
@@ -223,6 +233,13 @@ export function RoomWorkspace({
           setParticipants(roomRes.participants);
           setMessages(roomRes.messages);
           setMapState(roomRes.mapState);
+          if (roomRes.mapState.lastCombatAction) {
+            setActiveCombatAction((prev) =>
+              prev?.id === roomRes.mapState.lastCombatAction?.id
+                ? prev
+                : roomRes.mapState.lastCombatAction ?? null
+            );
+          }
           setEvents(roomRes.events);
           setDiceRolls(roomRes.diceRolls ?? []);
           setCharacters(charRes.characters);
@@ -422,6 +439,41 @@ export function RoomWorkspace({
     setActiveRollAnimation(res.roll);
   };
 
+  const handleCombatAction = async (
+    payload: CombatActionPayload
+  ): Promise<CombatActionEvent | null> => {
+    if (demoBindings?.onCombatAction) {
+      const action = await demoBindings.onCombatAction(payload);
+      if (action) setActiveCombatAction(action);
+      return action;
+    }
+    const res = await api.sessions.combatAction(sessionId, payload);
+    setMapState(res.mapState);
+    setActiveCombatAction(res.combatAction);
+    if (res.roll) {
+      setDiceRolls((prev) =>
+        prev.some((r) => r.id === res.roll!.id) ? prev : [res.roll!, ...prev].slice(0, 100)
+      );
+      setActiveRollAnimation(res.roll);
+    }
+    if (res.message) {
+      setMessages((prev) =>
+        prev.some((m) => m.id === res.message!.id) ? prev : [...prev, res.message!]
+      );
+    }
+    if (res.event) {
+      setEvents((prev) =>
+        prev.some((e) => e.id === res.event!.id) ? prev : [res.event!, ...prev].slice(0, 120)
+      );
+    }
+    if (res.updatedCharacter) {
+      setCharacters((prev) =>
+        prev.map((c) => (c.id === res.updatedCharacter!.id ? res.updatedCharacter! : c))
+      );
+    }
+    return res.combatAction;
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#08070F] text-[#EAE6DF] flex items-center justify-center p-6">
@@ -450,6 +502,9 @@ export function RoomWorkspace({
 
   const effectiveCampaignRules = demoBindings?.campaignRules ?? campaignRules;
 
+  const effectiveCombatAction =
+    activeCombatAction ?? effectiveMapState.lastCombatAction ?? null;
+
   if (effectiveRole === 'gm') {
     return (
       <GmWorkspace
@@ -464,6 +519,8 @@ export function RoomWorkspace({
         diceRolls={effectiveRolls}
         activeRollAnimation={activeRollAnimation}
         onDismissRollAnimation={() => setActiveRollAnimation(null)}
+        activeCombatAction={effectiveCombatAction}
+        onCombatAction={handleCombatAction}
         socketConnected={socketConnected}
         isDemoMode={isDemoMode}
         onSwitchRole={demoBindings?.onSwitchRole}
@@ -497,6 +554,8 @@ export function RoomWorkspace({
         activeRollAnimation && !activeRollAnimation.isSecretGmRoll ? activeRollAnimation : null
       }
       onDismissRollAnimation={() => setActiveRollAnimation(null)}
+      activeCombatAction={effectiveCombatAction}
+      onCombatAction={handleCombatAction}
       socketConnected={socketConnected}
       isDemoMode={isDemoMode}
       onSwitchRole={demoBindings?.onSwitchRole}

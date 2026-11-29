@@ -9,6 +9,7 @@
  */
 
 import type {
+  CombatActionEvent,
   FogRevealZone,
   MapElement,
   MapState,
@@ -258,10 +259,23 @@ export function sanitizeMapStateForPlayer(
       return rest;
     });
 
+  const visibleTokenIds = new Set(safeTokens.map((t) => t.id));
+  let safeLastCombatAction: CombatActionEvent | null | undefined = undefined;
+  if (mapState.lastCombatAction && !mapState.lastCombatAction.gmOnly) {
+    const attackerVisible = visibleTokenIds.has(mapState.lastCombatAction.attackerTokenId);
+    const targetVisible =
+      !mapState.lastCombatAction.targetTokenId ||
+      visibleTokenIds.has(mapState.lastCombatAction.targetTokenId);
+    if (attackerVisible && targetVisible) {
+      safeLastCombatAction = mapState.lastCombatAction;
+    }
+  }
+
   return {
     ...mapState,
     elements: safeElements,
     tokens: safeTokens,
+    lastCombatAction: safeLastCombatAction ?? null,
   };
 }
 
@@ -410,6 +424,16 @@ export function sanitizeIncomingMapState(raw: unknown, fallbackGridSize = 48): M
           initiative: Number.isFinite(Number(t.initiative))
             ? Math.max(-20, Math.min(99, Math.round(Number(t.initiative))))
             : undefined,
+          hpCurrent: Number.isFinite(Number(t.hpCurrent))
+            ? Math.max(0, Math.min(9999, Math.round(Number(t.hpCurrent))))
+            : undefined,
+          hpMax: Number.isFinite(Number(t.hpMax))
+            ? Math.max(1, Math.min(9999, Math.round(Number(t.hpMax))))
+            : undefined,
+          armorClass: Number.isFinite(Number(t.armorClass))
+            ? Math.max(1, Math.min(40, Math.round(Number(t.armorClass))))
+            : undefined,
+          defeated: typeof t.defeated === 'boolean' ? t.defeated : undefined,
           visibleToPlayers: t.visibleToPlayers !== false,
           gmNote: typeof t.gmNote === 'string' ? t.gmNote.slice(0, 500) : undefined,
         }))
@@ -450,6 +474,10 @@ export function sanitizeIncomingMapState(raw: unknown, fallbackGridSize = 48): M
       : 1,
     activeTurnTokenId:
       typeof input.activeTurnTokenId === 'string' ? input.activeTurnTokenId.slice(0, 64) : null,
+    lastCombatAction:
+      input.lastCombatAction && typeof input.lastCombatAction === 'object'
+        ? input.lastCombatAction
+        : null,
     updatedAt: new Date().toISOString(),
   };
 }

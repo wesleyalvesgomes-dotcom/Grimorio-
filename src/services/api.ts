@@ -10,6 +10,8 @@ import type {
   Character,
   CharacterSheetData,
   ChatMessage,
+  CombatActionEvent,
+  CombatActionPayload,
   DiceRollRecord,
   DieType,
   GrimoireAiModelId,
@@ -210,6 +212,19 @@ export const api = {
       return request<{ message: ChatMessage }>(`/api/sessions/${sessionId}/chat`, {
         method: 'POST',
         body: JSON.stringify({ content }),
+      });
+    },
+    combatAction(sessionId: string, payload: CombatActionPayload) {
+      return request<{
+        combatAction: CombatActionEvent;
+        mapState: MapState;
+        roll?: DiceRollRecord;
+        message?: ChatMessage;
+        event?: SessionEventRecord;
+        updatedCharacter?: Character;
+      }>(`/api/sessions/${sessionId}/combat-action`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
       });
     },
   },

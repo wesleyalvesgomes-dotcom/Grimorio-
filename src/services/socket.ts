@@ -5,6 +5,7 @@
 import type {
   Character,
   ChatMessage,
+  CombatActionEvent,
   DiceRollRecord,
   MapState,
   RoomParticipant,
@@ -19,6 +20,7 @@ export type RoomSocketEvent =
   | { type: 'room:presence'; sessionId: string; participants: RoomParticipant[] }
   | { type: 'session:updated'; session: SessionRoom }
   | { type: 'map:updated'; mapState: MapState }
+  | { type: 'combat:action'; combatAction: CombatActionEvent }
   | { type: 'session:event'; event: SessionEventRecord }
   | { type: 'dice:rolled'; roll: DiceRollRecord }
   | { type: 'chat:message'; message: ChatMessage }
@@ -77,6 +79,7 @@ export class RoomSocketClient {
           data.type === 'room:presence' ||
           data.type === 'session:updated' ||
           data.type === 'map:updated' ||
+          data.type === 'combat:action' ||
           data.type === 'session:event' ||
           data.type === 'dice:rolled' ||
           data.type === 'chat:message' ||

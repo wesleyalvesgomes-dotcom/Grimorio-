@@ -48,6 +48,7 @@ import {
   sanitizeIncomingMapState,
   sanitizeMapStateForPlayer,
 } from './src/shared/mapUtils.ts';
+import { resolveCombatAction } from './src/shared/combatUtils.ts';
 import type {
   Campaign,
   CampaignDetailData,
@@ -56,6 +57,9 @@ import type {
   Character,
   CharacterSheetData,
   ChatMessage,
+  CombatActionKind,
+  CombatActionPayload,
+  CombatWeaponStyle,
   DiceRollRecord,
   DieType,
   GrimoireAiModelId,
@@ -1443,6 +1447,288 @@ const DIE_SIDES: Record<DieType, number> = {
   d12: 12,
   d20: 20,
 };
+
+app.post('/api/sessions/:sessionId/combat-action', requireAuth, (req: AuthenticatedRequest, res) => {
+  const user = req.user!;
+  const sessionId = String(req.params.sessionId);
+
+  const sessionRow = db
+    .prepare(
+      `SELECT id, campaign_id, grid_size_px, grid_visible, map_json FROM sessions WHERE id = ?`
+    )
+    .get(sessionId) as
+    | {
+        id: string;
+        campaign_id: string;
+        grid_size_px: number;
+        grid_visible: number;
+        map_json?: string;
+      }
+    | undefined;
+
+  if (!sessionRow) {
+    res.status(404).json({ error: 'Sala não encontrada.' });
+    return;
+  }
+
+  const role = getMemberRole(sessionRow.campaign_id, user.id);
+  if (!role) {
+    res.status(403).json({ error: 'Acesso negado a esta sala.' });
+    return;
+  }
+
+  const validActionTypes: CombatActionKind[] = [
+    'sword_attack',
+    'spell_cast',
+    'shield_defend',
+    'monster_attack',
+    'damage_reaction',
+  ];
+  const rawActionType = String(req.body?.actionType ?? '') as CombatActionKind;
+  if (!validActionTypes.includes(rawActionType)) {
+    res.status(400).json({ error: 'Tipo de ação de combate inválido.' });
+    return;
+  }
+
+  const attackerTokenId =
+    typeof req.body?.attackerTokenId === 'string' ? req.body.attackerTokenId.trim() : '';
+  if (!attackerTokenId) {
+    res.status(400).json({ error: 'Miniatura de origem obrigatória.' });
+    return;
+  }
+
+  const fullMap = parseSessionMap(
+    sessionRow.map_json,
+    sessionRow.grid_size_px,
+    Boolean(sessionRow.grid_visible)
+  );
+  const attackerToken = fullMap.tokens.find((t) => t.id === attackerTokenId);
+  if (!attackerToken) {
+    res.status(404).json({ error: 'Miniatura de origem não encontrada no tabuleiro.' });
+    return;
+  }
+
+  if (role !== 'gm') {
+    if (rawActionType === 'damage_reaction' || rawActionType === 'monster_attack') {
+      res.status(403).json({ error: 'Apenas o Mestre pode executar esta ação de combate.' });
+      return;
+    }
+    if (attackerToken.kind !== 'pc' || attackerToken.ownerUserId !== user.id) {
+      res.status(403).json({ error: 'Você só pode executar ações de combate com seu próprio personagem.' });
+      return;
+    }
+  }
+
+  const characterRows = db
+    .prepare(
+      `SELECT c.*, u.name AS owner_name
+       FROM characters c
+       JOIN users u ON u.id = c.owner_user_id
+       WHERE c.campaign_id = ?`
+    )
+    .all(sessionRow.campaign_id) as Array<Parameters<typeof mapCharacterRow>[0]>;
+  const characters = characterRows.map(mapCharacterRow);
+
+  const validWeaponStyles: CombatWeaponStyle[] = [
+    'sword',
+    'dual_daggers',
+    'axe',
+    'spear',
+    'magic',
+    'shield',
+  ];
+  const rawWeaponStyle =
+    typeof req.body?.weaponStyle === 'string' &&
+    validWeaponStyles.includes(req.body.weaponStyle as CombatWeaponStyle)
+      ? (req.body.weaponStyle as CombatWeaponStyle)
+      : undefined;
+
+  const payload: CombatActionPayload = {
+    attackerTokenId,
+    targetTokenId:
+      typeof req.body?.targetTokenId === 'string' ? req.body.targetTokenId.trim() : undefined,
+    actionType: rawActionType,
+    weaponStyle: rawWeaponStyle,
+    attackBonus: Number.isFinite(Number(req.body?.attackBonus))
+      ? Number(req.body.attackBonus)
+      : undefined,
+    damageDiceCount: Number.isFinite(Number(req.body?.damageDiceCount))
+      ? Number(req.body.damageDiceCount)
+      : undefined,
+    damageDieSides: Number.isFinite(Number(req.body?.damageDieSides))
+      ? Number(req.body.damageDieSides)
+      : undefined,
+    damageBonus: Number.isFinite(Number(req.body?.damageBonus))
+      ? Number(req.body.damageBonus)
+      : undefined,
+    forcedDamage: Number.isFinite(Number(req.body?.forcedDamage))
+      ? Number(req.body.forcedDamage)
+      : undefined,
+    label: typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 64) : undefined,
+    vfxColor:
+      typeof req.body?.vfxColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.vfxColor.trim())
+        ? req.body.vfxColor.trim()
+        : undefined,
+  };
+
+  const now = new Date().toISOString();
+  const actionId = crypto.randomUUID();
+  const resolved = resolveCombatAction({
+    sessionId,
+    actionId,
+    nowIso: now,
+    payload,
+    tokens: fullMap.tokens,
+    characters,
+    rollDie: (sides) => crypto.randomInt(1, Math.max(2, sides) + 1),
+  });
+
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
+  }
+
+  const {
+    combatAction,
+    updatedTokens,
+    updatedTargetCharacter,
+    diceRoll,
+    chatContent,
+    eventSummary,
+    gmOnly,
+  } = resolved.result;
+
+  const updatedMap: MapState = {
+    ...fullMap,
+    tokens: updatedTokens,
+    lastCombatAction: combatAction,
+    updatedAt: now,
+  };
+
+  db.prepare(`UPDATE sessions SET map_json = ?, updated_at = ? WHERE id = ?`).run(
+    JSON.stringify(updatedMap),
+    now,
+    sessionId
+  );
+
+  let updatedCharacter: Character | undefined;
+  if (updatedTargetCharacter) {
+    const existingChar = characters.find((c) => c.id === updatedTargetCharacter.characterId);
+    if (existingChar) {
+      const nextResources = existingChar.sheet.resources.map((r) =>
+        r.key === 'hp' ? { ...r, current: updatedTargetCharacter.newHp } : r
+      );
+      const nextSheet: CharacterSheetData = {
+        ...existingChar.sheet,
+        resources: nextResources,
+      };
+      db.prepare(`UPDATE characters SET sheet_json = ?, updated_at = ? WHERE id = ?`).run(
+        JSON.stringify(nextSheet),
+        now,
+        existingChar.id
+      );
+      updatedCharacter = {
+        ...existingChar,
+        sheet: nextSheet,
+        updatedAt: now,
+      };
+      realtime.broadcastCharacterEvent(sessionRow.campaign_id, 'character:upserted', {
+        character: updatedCharacter,
+      });
+    }
+  }
+
+  let roll: DiceRollRecord | undefined;
+  if (diceRoll) {
+    roll = {
+      id: crypto.randomUUID(),
+      sessionId,
+      rollerId: user.id,
+      rollerName: combatAction.attackerName,
+      rollerRole: role,
+      die: diceRoll.die,
+      count: diceRoll.count,
+      modifier: diceRoll.modifier,
+      individualResults: diceRoll.individualResults,
+      total: diceRoll.total,
+      label: diceRoll.label,
+      isSecretGmRoll: gmOnly,
+      rolledAt: now,
+    };
+    db.prepare(
+      `INSERT INTO dice_rolls (
+        id, session_id, roller_id, roller_name, roller_role, die, count, modifier,
+        results_json, total, label, is_secret_gm_roll, rolled_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      roll.id,
+      roll.sessionId,
+      roll.rollerId,
+      roll.rollerName,
+      roll.rollerRole,
+      roll.die,
+      roll.count,
+      roll.modifier,
+      JSON.stringify(roll.individualResults),
+      roll.total,
+      roll.label ?? null,
+      Number(roll.isSecretGmRoll),
+      roll.rolledAt
+    );
+    realtime.broadcastDiceRoll(roll);
+  }
+
+  let message: ChatMessage | undefined;
+  if (!gmOnly && chatContent) {
+    message = {
+      id: crypto.randomUUID(),
+      sessionId,
+      senderId: user.id,
+      senderName: combatAction.attackerName,
+      senderRole: role,
+      content: chatContent,
+      createdAt: now,
+    };
+    db.prepare(
+      `INSERT INTO chat_messages (id, session_id, sender_id, sender_name, sender_role, content, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      message.id,
+      message.sessionId,
+      message.senderId,
+      message.senderName,
+      message.senderRole,
+      message.content,
+      message.createdAt
+    );
+    realtime.broadcastChatMessage(message);
+  }
+
+  const event = recordSessionEvent({
+    sessionId,
+    actorName: user.name,
+    actorRole: role,
+    category: 'combat',
+    summary: eventSummary,
+    gmOnly,
+  });
+
+  realtime.broadcastMapUpdated(sessionId, updatedMap);
+  realtime.broadcastCombatAction(sessionId, combatAction, updatedMap);
+
+  const safeMap = role === 'gm' ? updatedMap : sanitizeMapStateForPlayer(updatedMap, user.id);
+  res.status(201).json({
+    combatAction,
+    mapState: safeMap,
+    roll,
+    message,
+    event: role === 'gm' || !event.gmOnly ? event : undefined,
+    updatedCharacter:
+      updatedCharacter && (role === 'gm' || !updatedCharacter.isNpc)
+        ? updatedCharacter
+        : undefined,
+  });
+});
 
 app.post('/api/sessions/:sessionId/rolls', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = req.user!;

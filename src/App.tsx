@@ -14,6 +14,7 @@ import {
 } from './state/demoStore';
 import { api, setAuthToken } from './services/api';
 import { createEmptyMapState } from './shared/mapUtils';
+import { resolveCombatAction } from './shared/combatUtils';
 import { createDefaultCharacterSheet } from './systems';
 import type {
   CampaignDetailData,
@@ -21,6 +22,7 @@ import type {
   Character,
   CharacterSheetData,
   ChatMessage,
+  CombatActionPayload,
   DiceRollRecord,
   MapState,
   RuleSystemId,
@@ -503,6 +505,141 @@ export default function App() {
             },
           }));
           return rollRecord;
+        },
+        onCombatAction: async (payload: CombatActionPayload) => {
+          const now = new Date().toISOString();
+          const actionId = `demo-cmb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const demoChars = demoState.charactersByCampaign[demoCampaign.id] ?? [];
+          const resolved = resolveCombatAction({
+            sessionId: demoSession.id,
+            actionId,
+            nowIso: now,
+            payload,
+            tokens: currentMap.tokens,
+            characters: demoChars,
+            rollDie: (sides) => {
+              const buf = new Uint32Array(1);
+              window.crypto.getRandomValues(buf);
+              return (buf[0] % Math.max(2, sides)) + 1;
+            },
+          });
+
+          if (!resolved.ok) {
+            throw new Error(resolved.error);
+          }
+
+          const {
+            combatAction,
+            updatedTokens,
+            updatedTargetCharacter,
+            diceRoll,
+            chatContent,
+            eventSummary,
+            gmOnly,
+          } = resolved.result;
+
+          setDemoState((prev) => {
+            const baseMap = prev.mapsBySession[demoSession.id] ?? currentMap;
+            const nextMap: MapState = {
+              ...baseMap,
+              tokens: updatedTokens,
+              lastCombatAction: combatAction,
+              updatedAt: now,
+            };
+
+            const nextChars = updatedTargetCharacter
+              ? (prev.charactersByCampaign[demoCampaign.id] ?? []).map((c) => {
+                  if (c.id !== updatedTargetCharacter.characterId) return c;
+                  return {
+                    ...c,
+                    sheet: {
+                      ...c.sheet,
+                      resources: c.sheet.resources.map((r) =>
+                        r.key === 'hp' ? { ...r, current: updatedTargetCharacter.newHp } : r
+                      ),
+                    },
+                    updatedAt: now,
+                  };
+                })
+              : (prev.charactersByCampaign[demoCampaign.id] ?? []);
+
+            const nextRolls = diceRoll
+              ? [
+                  {
+                    id: `demo-roll-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    sessionId: demoSession.id,
+                    rollerId: activeUser.id,
+                    rollerName: combatAction.attackerName,
+                    rollerRole: demoRole,
+                    die: diceRoll.die,
+                    count: diceRoll.count,
+                    modifier: diceRoll.modifier,
+                    individualResults: diceRoll.individualResults,
+                    total: diceRoll.total,
+                    label: diceRoll.label,
+                    isSecretGmRoll: gmOnly,
+                    rolledAt: now,
+                  },
+                  ...(prev.rollsBySession[demoSession.id] ?? []),
+                ].slice(0, 100)
+              : (prev.rollsBySession[demoSession.id] ?? []);
+
+            const nextMsgs =
+              !gmOnly && chatContent
+                ? [
+                    ...(prev.messagesBySession[demoSession.id] ?? []),
+                    {
+                      id: `demo-msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      sessionId: demoSession.id,
+                      senderId: activeUser.id,
+                      senderName: combatAction.attackerName,
+                      senderRole: demoRole,
+                      content: chatContent,
+                      createdAt: now,
+                    },
+                  ]
+                : (prev.messagesBySession[demoSession.id] ?? []);
+
+            const nextEvent: SessionEventRecord = {
+              id: `demo-ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              sessionId: demoSession.id,
+              actorName: activeUser.name,
+              actorRole: demoRole,
+              category: 'combat',
+              summary: eventSummary,
+              gmOnly,
+              createdAt: now,
+            };
+
+            return {
+              ...prev,
+              mapsBySession: {
+                ...prev.mapsBySession,
+                [demoSession.id]: nextMap,
+              },
+              charactersByCampaign: {
+                ...prev.charactersByCampaign,
+                [demoCampaign.id]: nextChars,
+              },
+              rollsBySession: {
+                ...prev.rollsBySession,
+                [demoSession.id]: nextRolls,
+              },
+              messagesBySession: {
+                ...prev.messagesBySession,
+                [demoSession.id]: nextMsgs,
+              },
+              eventsBySession: {
+                ...prev.eventsBySession,
+                [demoSession.id]: [nextEvent, ...(prev.eventsBySession[demoSession.id] ?? [])].slice(
+                  0,
+                  120
+                ),
+              },
+            };
+          });
+
+          return combatAction;
         },
       };
 

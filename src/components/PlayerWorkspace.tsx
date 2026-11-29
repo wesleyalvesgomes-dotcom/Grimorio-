@@ -47,12 +47,20 @@ import { DiceHistoryPanel } from './DiceHistoryPanel';
 import { DiceRollerBar } from './DiceRollerBar';
 import { SessionEventLog } from './SessionEventLog';
 import { TacticalMap3D } from './TacticalMap3D';
+import {
+  findBestCombatTarget,
+  isTokenDefeated,
+  parseDamageFormula,
+  resolveEquippedWeaponStyle,
+} from '../shared/combatUtils';
 import type {
   CampaignDetailData,
   CampaignRole,
   Character,
   CharacterSheetData,
   ChatMessage,
+  CombatActionEvent,
+  CombatActionPayload,
   DiceRollRecord,
   DieType,
   MapState,
@@ -75,6 +83,8 @@ export interface PlayerWorkspaceProps {
   diceRolls: DiceRollRecord[];
   activeRollAnimation?: DiceRollRecord | null;
   onDismissRollAnimation?: () => void;
+  activeCombatAction?: CombatActionEvent | null;
+  onCombatAction?: (payload: CombatActionPayload) => Promise<CombatActionEvent | null>;
   socketConnected: boolean;
   isDemoMode?: boolean;
   onSwitchRole?: (nextRole: CampaignRole) => void;
@@ -162,6 +172,8 @@ export function PlayerWorkspace({
   diceRolls,
   activeRollAnimation = null,
   onDismissRollAnimation,
+  activeCombatAction = null,
+  onCombatAction,
   isDemoMode = false,
   onSwitchRole,
   onLeaveRoom,
@@ -290,13 +302,67 @@ export function PlayerWorkspace({
     const primaryAttack = myComputedDnd5e?.attacks[0];
     const strAttr = myCharacter?.sheet.attributes.find((a) => a.key === 'str');
     const mod = primaryAttack ? primaryAttack.attackBonus : strAttr ? computeDndMod(strAttr.value) + 2 : 4;
-    const attackLabel = primaryAttack ? `Ataque: ${primaryAttack.name}` : 'Ataque';
+    const resolvedWeaponStyle = myToken
+      ? resolveEquippedWeaponStyle(myToken, myCharacter ?? undefined, undefined, primaryAttack?.name)
+      : 'sword';
+    const fallbackWeaponLabels: Record<typeof resolvedWeaponStyle, string> = {
+      sword: 'Ataque com Espada',
+      dual_daggers: 'Golpe Duplo de Adagas',
+      axe: 'Machadada Pesada',
+      spear: 'Estocada de Lança',
+      magic: 'Disparo Arcano',
+      shield: 'Defesa com Escudo',
+    };
+    const attackLabel = primaryAttack ? primaryAttack.name : fallbackWeaponLabels[resolvedWeaponStyle];
+
+    if (myToken && onCombatAction) {
+      if (isTokenDefeated(myToken, myCharacter ?? undefined)) {
+        showQuickFeedback('Seu personagem está derrotado (0 PV) e precisa recuperar vida antes de agir.');
+        return;
+      }
+      const target = findBestCombatTarget(
+        myToken,
+        effectiveMapState.tokens,
+        selectedTokenId && selectedTokenId !== myToken.id ? selectedTokenId : null,
+        characters
+      );
+      const actionType = resolvedWeaponStyle === 'magic' ? 'spell_cast' : 'sword_attack';
+      const parsedDmg = parseDamageFormula(primaryAttack?.damageFormula);
+      setFocusRequest({ tokenId: myToken.id, nonce: Date.now() });
+      try {
+        const res = await onCombatAction({
+          attackerTokenId: myToken.id,
+          targetTokenId: target?.id,
+          actionType,
+          weaponStyle: resolvedWeaponStyle,
+          attackBonus: mod,
+          damageDiceCount: parsedDmg.count,
+          damageDieSides: parsedDmg.sides,
+          damageBonus: parsedDmg.bonus,
+          label: attackLabel,
+        });
+        if (res?.outcome === 'defeated') {
+          showQuickFeedback(`Golpe decisivo! ${res.targetName ?? 'Alvo'} foi derrotado!`);
+        } else if (res?.outcome === 'hit') {
+          showQuickFeedback(`Acertou ${res.targetName ?? 'alvo'} (${res.damage ?? 0} de dano)!`);
+        } else if (res?.outcome === 'blocked') {
+          showQuickFeedback(`${res.targetName ?? 'Alvo'} bloqueou o golpe com o escudo!`);
+        } else {
+          showQuickFeedback(`Ataque errou ${res?.targetName ? res.targetName : 'o alvo'} (0 de dano).`);
+        }
+        return;
+      } catch (err) {
+        showQuickFeedback(err instanceof Error ? err.message : 'Não foi possível executar o ataque.');
+        return;
+      }
+    }
+
     if (myToken) {
       setAttackPulseTokenId(myToken.id);
       setSelectedTokenId(myToken.id);
       setFocusRequest({ tokenId: myToken.id, nonce: Date.now() });
     }
-    await handleRoll({ die: 'd20', count: 1, modifier: mod, label: attackLabel });
+    await handleRoll({ die: 'd20', count: 1, modifier: mod, label: `Ataque: ${attackLabel}` });
     const masteryNote =
       primaryAttack?.mastery && primaryAttack.masteryUnlocked
         ? ` [Maestria: ${WEAPON_MASTERIES[primaryAttack.mastery].name}]`
@@ -308,6 +374,26 @@ export function PlayerWorkspace({
   };
 
   const handleQuickDefend = async () => {
+    if (myToken && onCombatAction) {
+      if (isTokenDefeated(myToken, myCharacter ?? undefined)) {
+        showQuickFeedback('Seu personagem está derrotado (0 PV) e não pode defender.');
+        return;
+      }
+      setSelectedTokenId(myToken.id);
+      try {
+        await onCombatAction({
+          attackerTokenId: myToken.id,
+          actionType: 'shield_defend',
+          weaponStyle: 'shield',
+          label: 'Defesa com Escudo',
+        });
+        showQuickFeedback('Escudo erguido! Postura defensiva (+2 CA) ativada.');
+        return;
+      } catch (err) {
+        showQuickFeedback(err instanceof Error ? err.message : 'Não foi possível defender.');
+        return;
+      }
+    }
     if (myToken) {
       setSelectedTokenId(myToken.id);
     }
@@ -762,6 +848,7 @@ export function PlayerWorkspace({
                   selectedElementId={null}
                   onSelectElement={() => {}}
                   attackPulseTokenId={attackPulseTokenId}
+                  combatAction={activeCombatAction}
                   focusRequest={focusRequest}
                   onMoveToken={(id, x, y, f) => void onMoveToken(id, x, y, f)}
                   onMapPing={() => showQuickFeedback('Sinal tático marcado no mapa!')}
@@ -1163,14 +1250,6 @@ export function PlayerWorkspace({
                         <button
                           type="button"
                           onClick={async () => {
-                            if (sp.attackType && myComputedDnd5e.spellAttackBonus !== null) {
-                              await handleRoll({
-                                die: 'd20',
-                                count: 1,
-                                modifier: myComputedDnd5e.spellAttackBonus,
-                                label: `Magia: ${sp.name}`,
-                              });
-                            }
                             if (sp.level > 0 && myCharacter.sheet.dnd5e && myCharacter.ownerUserId === user.id) {
                               const prevState = myCharacter.sheet.dnd5e;
                               const maxStd = myComputedDnd5e.spellSlots.standard[sp.level] ?? 0;
@@ -1189,6 +1268,44 @@ export function PlayerWorkspace({
                                   syncSheetFromDnd5e(nextState, myCharacter.sheet)
                                 );
                               }
+                            }
+                            if (myToken && onCombatAction && !isTokenDefeated(myToken, myCharacter)) {
+                              const target = findBestCombatTarget(
+                                myToken,
+                                effectiveMapState.tokens,
+                                selectedTokenId && selectedTokenId !== myToken.id
+                                  ? selectedTokenId
+                                  : null,
+                                characters
+                              );
+                              setTopTab('jogador');
+                              setFocusRequest({ tokenId: myToken.id, nonce: Date.now() });
+                              try {
+                                await onCombatAction({
+                                  attackerTokenId: myToken.id,
+                                  targetTokenId: target?.id,
+                                  actionType: 'spell_cast',
+                                  weaponStyle: 'magic',
+                                  attackBonus: myComputedDnd5e.spellAttackBonus ?? 5,
+                                  damageDiceCount: sp.level === 0 ? 1 : Math.min(4, sp.level + 1),
+                                  damageDieSides: sp.level === 0 ? 10 : 8,
+                                  damageBonus: 0,
+                                  label: sp.name,
+                                  vfxColor: '#38BDF8',
+                                });
+                                showQuickFeedback(`${sp.name} lançada no tabuleiro 3D!`);
+                                return;
+                              } catch {
+                                // Continua com fallback narrativo abaixo
+                              }
+                            }
+                            if (sp.attackType && myComputedDnd5e.spellAttackBonus !== null) {
+                              await handleRoll({
+                                die: 'd20',
+                                count: 1,
+                                modifier: myComputedDnd5e.spellAttackBonus,
+                                label: `Magia: ${sp.name}`,
+                              });
                             }
                             await onSendMessage(
                               `✨ ${myCharacter.name} conjura ${sp.name}${

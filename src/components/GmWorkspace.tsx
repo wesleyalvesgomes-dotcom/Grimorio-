@@ -59,12 +59,19 @@ import { GrimoireLibraryPanel } from './GrimoireLibraryPanel';
 import { SessionEventLog } from './SessionEventLog';
 import { TacticalMap3D } from './TacticalMap3D';
 import { TokenModal } from './TokenModal';
+import {
+  findBestCombatTarget,
+  isTokenDefeated,
+  resolveEquippedWeaponStyle,
+} from '../shared/combatUtils';
 import type {
   CampaignDetailData,
   CampaignRole,
   Character,
   CharacterSheetData,
   ChatMessage,
+  CombatActionEvent,
+  CombatActionPayload,
   DiceRollRecord,
   DieType,
   GrimoireAssetCategory,
@@ -92,6 +99,8 @@ export interface GmWorkspaceProps {
   diceRolls: DiceRollRecord[];
   activeRollAnimation?: DiceRollRecord | null;
   onDismissRollAnimation?: () => void;
+  activeCombatAction?: CombatActionEvent | null;
+  onCombatAction?: (payload: CombatActionPayload) => Promise<CombatActionEvent | null>;
   socketConnected: boolean;
   isDemoMode?: boolean;
   onSwitchRole?: (nextRole: CampaignRole) => void;
@@ -175,6 +184,8 @@ export function GmWorkspace({
   diceRolls,
   activeRollAnimation = null,
   onDismissRollAnimation,
+  activeCombatAction = null,
+  onCombatAction,
   isDemoMode = false,
   onSwitchRole,
   onLeaveRoom,
@@ -414,12 +425,52 @@ export function GmWorkspace({
   };
 
   const handleAdjustCharacterHp = async (char: Character, delta: number) => {
+    const linkedToken = mapState.tokens.find(
+      (t) =>
+        (t.characterId && t.characterId === char.id) ||
+        t.name.toLowerCase() === char.name.toLowerCase()
+    );
+
+    if (delta < 0 && linkedToken && onCombatAction) {
+      await onCombatAction({
+        attackerTokenId: linkedToken.id,
+        actionType: 'damage_reaction',
+        forcedDamage: Math.abs(delta),
+        label: `Dano em ${char.name}`,
+      });
+      return;
+    }
+
     const nextResources = char.sheet.resources.map((r) =>
       r.key === 'hp'
         ? { ...r, current: Math.max(0, Math.min(r.max, r.current + delta)) }
         : r
     );
     await onSaveCharacter(char.id, char.name, { ...char.sheet, resources: nextResources });
+
+    // Se o personagem foi curado acima de 0 PV, remove estado Derrotado da miniatura no tabuleiro
+    const updatedHp = nextResources.find((r) => r.key === 'hp');
+    if (linkedToken && updatedHp) {
+      const stillDefeated = updatedHp.current <= 0;
+      const nextTokens = mapState.tokens.map((t) => {
+        if (t.id !== linkedToken.id) return t;
+        const nextConds = stillDefeated
+          ? t.conditions
+          : (t.conditions ?? []).filter((c) => c !== 'Derrotado');
+        return {
+          ...t,
+          hpCurrent: updatedHp.current,
+          hpMax: updatedHp.max,
+          defeated: stillDefeated,
+          conditions: nextConds,
+        };
+      });
+      await onCommitMap({
+        ...mapState,
+        tokens: nextTokens,
+        updatedAt: new Date().toISOString(),
+      });
+    }
   };
 
   const handleCreateTokenFromModal = async (draft: Omit<MapToken, 'id'>) => {
@@ -1119,6 +1170,7 @@ export function GmWorkspace({
                       selectedElementId={selectedElementId}
                       onSelectElement={setSelectedElementId}
                       attackPulseTokenId={attackPulseTokenId}
+                      combatAction={activeCombatAction}
                       focusRequest={focusRequest}
                       onCommitMap={previewAsPlayer ? undefined : (m, meta) => void onCommitMap(m, meta)}
                       onMoveToken={(id, x, y, f) => void onMoveToken(id, x, y, f)}
@@ -1341,10 +1393,44 @@ export function GmWorkspace({
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => {
+                              disabled={isTokenDefeated(tok, linkedChar)}
+                              onClick={async () => {
                                 setCenterTab('mapa');
                                 setSelectedTokenId(tok.id);
                                 setFocusRequest({ tokenId: tok.id, nonce: Date.now() });
+                                if (onCombatAction) {
+                                  const target = findBestCombatTarget(
+                                    tok,
+                                    mapState.tokens,
+                                    selectedTokenId && selectedTokenId !== tok.id
+                                      ? selectedTokenId
+                                      : null,
+                                    characters
+                                  );
+                                  const weaponStyle = resolveEquippedWeaponStyle(tok, linkedChar);
+                                  const actionType =
+                                    weaponStyle === 'magic'
+                                      ? 'spell_cast'
+                                      : tok.kind === 'monster'
+                                        ? 'monster_attack'
+                                        : 'sword_attack';
+                                  const weaponActionLabels: Record<typeof weaponStyle, string> = {
+                                    sword: `Golpe de Espada de ${tok.name}`,
+                                    dual_daggers: `Golpe Duplo de Adagas de ${tok.name}`,
+                                    axe: `Machadada de ${tok.name}`,
+                                    spear: `Estocada de Lança de ${tok.name}`,
+                                    magic: `Magia de ${tok.name}`,
+                                    shield: `Defesa de ${tok.name}`,
+                                  };
+                                  await onCombatAction({
+                                    attackerTokenId: tok.id,
+                                    targetTokenId: target?.id,
+                                    actionType,
+                                    weaponStyle,
+                                    label: weaponActionLabels[weaponStyle],
+                                  });
+                                  return;
+                                }
                                 setAttackPulseTokenId(tok.id);
                                 void handleRoll({
                                   die: 'd20',
@@ -1353,9 +1439,28 @@ export function GmWorkspace({
                                   label: `Ataque de ${tok.name}`,
                                 });
                               }}
-                              className="px-2.5 py-1 rounded bg-[#2B1726] border border-[#9F1239] text-[11px] font-semibold text-[#FDA4AF] hover:bg-[#3F1C35] cursor-pointer"
+                              className="px-2.5 py-1 rounded bg-[#2B1726] border border-[#9F1239] text-[11px] font-semibold text-[#FDA4AF] hover:bg-[#3F1C35] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                               Atacar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isTokenDefeated(tok, linkedChar)}
+                              onClick={async () => {
+                                if (!onCombatAction) return;
+                                setCenterTab('mapa');
+                                setSelectedTokenId(tok.id);
+                                setFocusRequest({ tokenId: tok.id, nonce: Date.now() });
+                                await onCombatAction({
+                                  attackerTokenId: tok.id,
+                                  actionType: 'shield_defend',
+                                  weaponStyle: 'shield',
+                                  label: `Defesa de ${tok.name}`,
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded bg-[#14233B] border border-[#3B82F6]/60 text-[11px] font-semibold text-[#93C5FD] hover:bg-[#1C3254] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              Defender
                             </button>
                           </div>
                         </div>

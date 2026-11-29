@@ -26,14 +26,17 @@ import {
   computeCombatFacing,
   type MiniatureHandle,
 } from '../scene/miniatureBuilder';
+import { CombatAnimationController } from '../scene/combatAnimations';
 import {
   clamp,
   isPointRevealed,
   snapCoord,
   subtractRectFromZones,
 } from '../shared/mapUtils';
+import { findLinkedCharacterForToken, isTokenDefeated } from '../shared/combatUtils';
 import type {
   Character,
+  CombatActionEvent,
   MapElement,
   MapState,
   MapToken,
@@ -54,6 +57,7 @@ export interface TacticalMap3DProps {
   selectedElementId: string | null;
   onSelectElement: (elementId: string | null) => void;
   attackPulseTokenId?: string | null;
+  combatAction?: CombatActionEvent | null;
   focusRequest?: { tokenId: string; nonce: number } | null;
   onCommitMap?: (
     nextMap: MapState,
@@ -137,6 +141,7 @@ export function TacticalMap3D({
   selectedElementId,
   onSelectElement,
   attackPulseTokenId,
+  combatAction = null,
   focusRequest,
   onCommitMap,
   onMoveToken,
@@ -168,6 +173,9 @@ export function TacticalMap3D({
   const charactersRef = useRef(characters);
   charactersRef.current = characters;
   const attackPulseRef = useRef<{ tokenId: string; startedAt: number } | null>(null);
+
+  const combatControllerRef = useRef<CombatAnimationController | null>(null);
+  const hasSyncedTokensOnceRef = useRef(false);
 
   const onCommitMapRef = useRef(onCommitMap);
   onCommitMapRef.current = onCommitMap;
@@ -222,8 +230,27 @@ export function TacticalMap3D({
   useEffect(() => {
     if (attackPulseTokenId) {
       attackPulseRef.current = { tokenId: attackPulseTokenId, startedAt: performance.now() };
+      combatControllerRef.current?.triggerSimplePulse(
+        attackPulseTokenId,
+        miniaturesMapRef.current,
+        performance.now()
+      );
     }
   }, [attackPulseTokenId]);
+
+  useEffect(() => {
+    const action = combatAction ?? mapState.lastCombatAction ?? null;
+    if (!action || !combatControllerRef.current) return;
+    // Ignora ações antigas (mais de 15s) ao carregar uma sala já existente
+    const ageMs = Date.now() - new Date(action.createdAt).getTime();
+    if (Number.isFinite(ageMs) && ageMs > 15000) return;
+    combatControllerRef.current.triggerCombatAction(
+      action,
+      miniaturesMapRef.current,
+      mapStateRef.current.tokens,
+      performance.now()
+    );
+  }, [combatAction, mapState.lastCombatAction]);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -490,6 +517,9 @@ export function TacticalMap3D({
     }
     miniaturesMapRef.current.clear();
 
+    const defeatedMap = new Map<string, boolean>();
+    const chars = charactersRef.current;
+
     for (const tok of state.tokens) {
       const isSelected = tok.id === selectedTokenIdRef.current;
       const isActiveTurn = tok.id === state.activeTurnTokenId;
@@ -499,6 +529,18 @@ export function TacticalMap3D({
       applyMiniatureCombatFacing(handle, computeCombatFacing(tok, state.tokens));
       groups.tokensGroup.add(handle.group);
       miniaturesMapRef.current.set(tok.id, handle);
+
+      const linkedChar = findLinkedCharacterForToken(tok, chars);
+      defeatedMap.set(tok.id, isTokenDefeated(tok, linkedChar));
+    }
+
+    if (combatControllerRef.current) {
+      combatControllerRef.current.syncDefeatedStates(
+        defeatedMap,
+        performance.now(),
+        !hasSyncedTokensOnceRef.current
+      );
+      hasSyncedTokensOnceRef.current = true;
     }
 
     // 5. Névoa de Guerra 3D (Mestre: demarcação escura rente ao piso sem véu roxo; Jogador: escuridão sólida)
@@ -696,7 +738,19 @@ export function TacticalMap3D({
       const fogGroup = new THREE.Group();
       const previewGroup = new THREE.Group();
       const pingGroup = new THREE.Group();
-      scene.add(gridGroup, elementsGroup, tokensGroup, fogGroup, previewGroup, pingGroup);
+      const combatVfxGroup = new THREE.Group();
+      scene.add(
+        gridGroup,
+        elementsGroup,
+        tokensGroup,
+        fogGroup,
+        previewGroup,
+        pingGroup,
+        combatVfxGroup
+      );
+
+      combatControllerRef.current = new CombatAnimationController(combatVfxGroup);
+      hasSyncedTokensOnceRef.current = false;
 
       dynamicGroupsRef.current = {
         gridGroup,
@@ -1208,9 +1262,13 @@ export function TacticalMap3D({
         }
       };
 
+      let lastTickNow = performance.now();
+
       const tick = () => {
         if (disposed) return;
         const now = performance.now();
+        const dtSec = Math.max(0.001, Math.min(0.08, (now - lastTickNow) * 0.001));
+        lastTickNow = now;
         const t = now * 0.001;
 
         // Câmera isométrica calibrada sobre o mapa ilustrado 16:9
@@ -1229,33 +1287,31 @@ export function TacticalMap3D({
           torch.light.intensity = torch.baseIntensity * flicker;
         }
 
-        // Animações das miniaturas 2.5D/3D (respiração sutil, aura arcana, investida na direção do oponente)
+        // Controlador 3D de animações de combate (espada, magia, escudo, dano, monstro, derrotado 0 PV)
+        const combatControlled = combatControllerRef.current
+          ? combatControllerRef.current.update(now, dtSec, miniaturesMapRef.current)
+          : null;
+
+        // Animações ociosas reutilizadas (respiração sutil + aura arcana) apenas para miniaturas vivas fora de combate
         let idx = 0;
         miniaturesMapRef.current.forEach((handle, tokId) => {
           idx += 1;
-          handle.bodyPivot.position.y = handle.isProp ? 0.015 : 0.085;
-          handle.bodyPivot.scale.y = 1 + Math.sin(t * 2.3 + idx * 0.9) * 0.016;
+          const isDefeated = combatControllerRef.current?.isTokenLockedDefeated(tokId) ?? false;
           if (handle.magicOrb) {
-            handle.magicOrb.rotation.z = t * 1.4;
-            const s = 1 + Math.sin(t * 4.2 + idx) * 0.08;
-            handle.magicOrb.scale.setScalar(s);
+            handle.magicOrb.visible = !isDefeated;
+            if (!isDefeated) {
+              handle.magicOrb.rotation.z = t * 1.4;
+              const s = 1 + Math.sin(t * 4.2 + idx) * 0.08;
+              handle.magicOrb.scale.setScalar(s);
+            }
           }
 
-          if (attackPulseRef.current && attackPulseRef.current.tokenId === tokId) {
-            const elapsed = (now - attackPulseRef.current.startedAt) / 480;
-            if (elapsed >= 1) {
-              handle.bodyPivot.position.x = 0;
-              handle.bodyPivot.position.z = 0;
-              attackPulseRef.current = null;
-            } else {
-              const lunge = Math.sin(elapsed * Math.PI) * 0.56;
-              handle.bodyPivot.position.x = Math.sin(handle.combatYaw) * lunge;
-              handle.bodyPivot.position.z = Math.cos(handle.combatYaw) * lunge;
-            }
-          } else {
-            handle.bodyPivot.position.x = 0;
-            handle.bodyPivot.position.z = 0;
+          if (combatControlled && combatControlled.has(tokId)) {
+            return;
           }
+
+          handle.bodyPivot.position.set(0, handle.isProp ? 0.015 : 0.085, 0);
+          handle.bodyPivot.scale.y = 1 + Math.sin(t * 2.3 + idx * 0.9) * 0.016;
         });
 
         for (let i = activePingsRef.current.length - 1; i >= 0; i--) {
@@ -1284,9 +1340,15 @@ export function TacticalMap3D({
           for (const tok of curState.tokens) {
             const handle = miniaturesMapRef.current.get(tok.id);
             if (!handle) continue;
+            const linkedChar = findLinkedCharacterForToken(tok, chars);
+            const hpRes = linkedChar?.sheet.resources.find((r) => r.key === 'hp');
+            const effectiveHpCurrent = hpRes?.current ?? tok.hpCurrent;
+            const effectiveHpMax = hpRes?.max ?? tok.hpMax;
+            const defeated = isTokenDefeated(tok, linkedChar);
+
             projScratch.set(
               handle.group.position.x,
-              handle.group.position.y + handle.visualHeight + 0.14,
+              handle.group.position.y + (defeated ? 0.55 : handle.visualHeight + 0.14),
               handle.group.position.z
             );
             projScratch.project(camera);
@@ -1295,18 +1357,13 @@ export function TacticalMap3D({
             const sy = (-projScratch.y * 0.5 + 0.5) * rectH;
             if (sx < -40 || sx > rectW + 40 || sy < -30 || sy > rectH + 30) continue;
 
-            const linkedChar = tok.characterId
-              ? chars.find((c) => c.id === tok.characterId)
-              : chars.find((c) => c.name.toLowerCase() === tok.name.toLowerCase());
-            const hpRes = linkedChar?.sheet.resources.find((r) => r.key === 'hp');
-
             nextBadges.push({
               tokenId: tok.id,
               name: tok.name,
               x: sx,
               y: sy,
-              hpCurrent: hpRes?.current,
-              hpMax: hpRes?.max,
+              hpCurrent: effectiveHpCurrent,
+              hpMax: effectiveHpMax,
               kind: tok.kind,
               conditions: tok.conditions,
               isSelected: tok.id === selectedTokenIdRef.current,
@@ -1335,6 +1392,8 @@ export function TacticalMap3D({
         renderer.domElement.removeEventListener('wheel', handleWheel);
         renderer.domElement.removeEventListener('contextmenu', handleContextMenu);
 
+        combatControllerRef.current?.dispose();
+        combatControllerRef.current = null;
         disposeObject3D(scene);
         envTex.dispose();
         textures.dispose();
@@ -1356,7 +1415,7 @@ export function TacticalMap3D({
 
   useEffect(() => {
     syncDynamicScene.current();
-  }, [mapState, selectedTokenId, selectedElementId, mode]);
+  }, [mapState, characters, selectedTokenId, selectedElementId, mode]);
 
   const selectedToken = useMemo(
     () => mapState.tokens.find((t) => t.id === selectedTokenId) ?? null,
