@@ -270,4 +270,39 @@ export const api = {
       });
     },
   },
+
+  assets: {
+    upload(payload: {
+      category: GrimoireAssetCategory | 'portrait';
+      name?: string;
+      dataUrl: string;
+    }) {
+      return request<{ r2Key: string; fileUrl: string }>('/api/assets/upload', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+  },
+
+  ai: {
+    assist(payload: { campaignId: string; prompt: string }) {
+      return request<{ text: string }>('/api/ai/assist', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+  },
+
+  health() {
+    return request<{
+      status: string;
+      runtime: string;
+      bindings: {
+        db: boolean;
+        assetsBucket: boolean;
+        staticAssets: boolean;
+        geminiConfigured: boolean;
+      };
+    }>('/api/health');
+  },
 };

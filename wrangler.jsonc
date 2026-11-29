@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "grimorio-vtt",
+  "main": "worker/index.ts",
+  "compatibility_date": "2025-04-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/r2-assets/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "grimorio-db",
+      // Após executar "npx wrangler d1 create grimorio-db", adicione o "database_id" real retornado pela Cloudflare aqui:
+      // "database_id": "<COLE_O_DATABASE_ID_REAL_AQUI>",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "ASSETS_BUCKET",
+      "bucket_name": "grimorio-assets"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

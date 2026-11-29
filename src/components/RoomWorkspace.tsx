@@ -207,6 +207,37 @@ export function RoomWorkspace({
     };
   }, [sessionId, campaign.id, isDemoMode]);
 
+  // Fallback REST leve quando o WebSocket não está ativo (ex.: deploy em Cloudflare Workers)
+  useEffect(() => {
+    if (isDemoMode || socketConnected) return;
+    let active = true;
+    const interval = window.setInterval(() => {
+      void Promise.all([
+        api.sessions.get(sessionId),
+        api.campaigns.listCharacters(campaign.id),
+      ])
+        .then(([roomRes, charRes]) => {
+          if (!active) return;
+          setSession(roomRes.session);
+          setRole(roomRes.role);
+          setParticipants(roomRes.participants);
+          setMessages(roomRes.messages);
+          setMapState(roomRes.mapState);
+          setEvents(roomRes.events);
+          setDiceRolls(roomRes.diceRolls ?? []);
+          setCharacters(charRes.characters);
+        })
+        .catch(() => {
+          // Mantém estado local atual até a próxima sincronização
+        });
+    }, 5000);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [sessionId, campaign.id, isDemoMode, socketConnected]);
+
   const effectiveRole = demoBindings ? demoBindings.role : role;
 
   // Filtragem rigorosa para a visão do jogador (no servidor no modo real e na fronteira de visão no modo demo)

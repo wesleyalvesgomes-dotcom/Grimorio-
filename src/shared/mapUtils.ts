@@ -282,6 +282,7 @@ export function isSafeImageUrl(url: string | null | undefined): boolean {
   if (url.includes('..')) return false;
   if (/^\/src\/assets\/[A-Za-z0-9/_.-]+\.(png|jpe?g|webp)$/i.test(url)) return true;
   if (/^\/library-assets\/[A-Za-z0-9_.-]+\.(png|jpe?g|webp)(\?v=[0-9]+)?$/i.test(url)) return true;
+  if (/^\/r2-assets\/[A-Za-z0-9/_.-]+\.(png|jpe?g|webp)(\?v=[0-9]+)?$/i.test(url)) return true;
   if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(url)) return true;
   try {
     const parsed = new URL(url);
