@@ -883,7 +883,7 @@ export function GmWorkspace({
                             : 'bg-[#120E20]/70 border-transparent hover:border-[#3A2E5C]'
                         }`}
                       >
-                        <CharacterPortrait name={char.name} size="sm" />
+                        <CharacterPortrait name={char.name} sheet={char.sheet} size="sm" />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-1">
                             <span className="text-xs font-bold text-[#F8F4EC] truncate">
@@ -1298,6 +1298,11 @@ export function GmWorkspace({
                   <div className="space-y-2">
                     {sortedCombatTokens.map((tok) => {
                       const active = tok.id === mapState.activeTurnTokenId;
+                      const linkedChar = characters.find(
+                        (c) =>
+                          (tok.characterId && c.id === tok.characterId) ||
+                          c.name.toLowerCase() === tok.name.toLowerCase()
+                      );
                       return (
                         <div
                           key={tok.id}
@@ -1311,7 +1316,13 @@ export function GmWorkspace({
                             <span className="w-7 h-7 rounded-md bg-[#1D1633] border border-[#493A73] flex items-center justify-center text-xs font-bold tabular-nums text-[#F4D58D]">
                               {tok.initiative ?? 10}
                             </span>
-                            <CharacterPortrait name={tok.name} archetype={tok.archetype} size="sm" />
+                            <CharacterPortrait
+                              name={tok.name}
+                              archetype={tok.archetype}
+                              avatarUrl={tok.avatarUrl}
+                              sheet={linkedChar?.sheet}
+                              size="sm"
+                            />
                             <div>
                               <div className="text-xs font-bold text-white">{tok.name}</div>
                               <div className="text-[11px] text-[#A99EC0]">
@@ -1415,7 +1426,7 @@ export function GmWorkspace({
                         key={npc.id}
                         className="relative flex items-center gap-2.5 p-1.5 rounded-lg bg-[#130F22] border border-[#2C2344] hover:border-[#D4A84A]/55 transition-colors"
                       >
-                        <CharacterPortrait name={npc.name} size="sm" />
+                        <CharacterPortrait name={npc.name} sheet={npc.sheet} size="sm" />
                         <div className="flex-1 min-w-0">
                           <div className="text-xs font-bold text-[#FAF6EE] truncate">{npc.name}</div>
                           <div className="text-[11px] text-[#ABA0C4] truncate">
@@ -1791,7 +1802,7 @@ export function GmWorkspace({
                   className="vtt-gold-panel rounded-xl p-4 flex items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <CharacterPortrait name={ch.name} size="md" />
+                    <CharacterPortrait name={ch.name} sheet={ch.sheet} size="md" />
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-white truncate">{ch.name}</div>
                       <div className="text-xs text-[#ABA0C4] truncate">
@@ -2201,36 +2212,49 @@ export function GmWorkspace({
               </button>
             </div>
             <div className="space-y-2 max-h-72 overflow-y-auto">
-              {sortedCombatTokens.map((tok) => (
-                <div
-                  key={tok.id}
-                  className={`flex items-center justify-between px-3 py-2 rounded-lg border ${
-                    tok.id === mapState.activeTurnTokenId
-                      ? 'bg-[#2A1C4A] border-[#A855F7]'
-                      : 'bg-[#120E20] border-[#2A2242]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <CharacterPortrait name={tok.name} archetype={tok.archetype} size="sm" />
-                    <span className="text-xs font-semibold text-white">{tok.name}</span>
+              {sortedCombatTokens.map((tok) => {
+                const linkedChar = characters.find(
+                  (c) =>
+                    (tok.characterId && c.id === tok.characterId) ||
+                    c.name.toLowerCase() === tok.name.toLowerCase()
+                );
+                return (
+                  <div
+                    key={tok.id}
+                    className={`flex items-center justify-between px-3 py-2 rounded-lg border ${
+                      tok.id === mapState.activeTurnTokenId
+                        ? 'bg-[#2A1C4A] border-[#A855F7]'
+                        : 'bg-[#120E20] border-[#2A2242]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <CharacterPortrait
+                        name={tok.name}
+                        archetype={tok.archetype}
+                        avatarUrl={tok.avatarUrl}
+                        sheet={linkedChar?.sheet}
+                        size="sm"
+                      />
+                      <span className="text-xs font-semibold text-white">{tok.name}</span>
+                    </div>
+                    <input
+                      type="number"
+                      value={tok.initiative ?? 10}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        void onCommitMap({
+                          ...mapState,
+                          tokens: mapState.tokens.map((t) =>
+                            t.id === tok.id ? { ...t, initiative: val } : t
+                          ),
+                          updatedAt: new Date().toISOString(),
+                        });
+                      }}
+                      className="w-16 px-2 py-1 rounded bg-[#0D0A18] border border-[#3B305C] text-xs text-center font-bold text-[#F4D58D]"
+                    />
                   </div>
-                  <input
-                    type="number"
-                    value={tok.initiative ?? 10}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      void onCommitMap({
-                        ...mapState,
-                        tokens: mapState.tokens.map((t) =>
-                          t.id === tok.id ? { ...t, initiative: val } : t
-                        ),
-                        updatedAt: new Date().toISOString(),
-                      });
-                    }}
-                    className="w-16 px-2 py-1 rounded bg-[#0D0A18] border border-[#3B305C] text-xs text-center font-bold text-[#F4D58D]"
-                  />
-                </div>
-              ))}
+                );
+              })}
             </div>
             <div className="flex justify-between pt-2">
               <button

@@ -114,6 +114,10 @@ export interface CharacterSheetData {
   skills: CharacterSkill[];
   inventory: InventoryItem[];
   biography: string;
+  /** Foto personalizada do personagem (Data URL comprimida ou ativo local) persistida na ficha. */
+  avatarUrl?: string;
+  /** Indica que o jogador enviou uma foto própria; impede sobrescrita automática ao mudar raça/classe. */
+  avatarIsCustom?: boolean;
   /** Campo livre para extensões específicas de cada sistema (ex: Clã em Vampiro, Vantagens em GURPS). */
   systemMetadata: Record<string, string>;
   /** Estado estruturado oficial D&D 5ª Edição (Revisão 2024 · SRD 5.2.1). */

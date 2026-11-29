@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { getRuleSystem } from '../systems';
+import { CharacterPortrait } from './CharacterPortrait';
 import { Dnd5eCharacterCreatorModal } from './Dnd5eCharacterCreatorModal';
 import type { CampaignDetailData, Character, SessionRoom, SessionStatus, User } from '../shared/types';
 
@@ -480,13 +481,16 @@ export function CampaignDetail({
                       key={ch.id}
                       className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
                     >
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-[#EAE6DF] truncate">
-                          {ch.name}
-                        </div>
-                        <div className="text-xs text-[#8F85A6] truncate">
-                          {ch.isNpc ? 'NPC / Criatura do Mestre' : `Jogador: ${ch.ownerName}`}
-                          {ch.sheet.concept ? ` · ${ch.sheet.concept}` : ''}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <CharacterPortrait name={ch.name} sheet={ch.sheet} size="sm" />
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#EAE6DF] truncate">
+                            {ch.name}
+                          </div>
+                          <div className="text-xs text-[#8F85A6] truncate">
+                            {ch.isNpc ? 'NPC / Criatura do Mestre' : `Jogador: ${ch.ownerName}`}
+                            {ch.sheet.concept ? ` · ${ch.sheet.concept}` : ''}
+                          </div>
                         </div>
                       </div>
                       <span className="text-xs font-mono text-[#B8B0C4] whitespace-nowrap">

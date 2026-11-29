@@ -3,6 +3,7 @@ import {
   ArrowUpCircle,
   Backpack,
   BookOpen,
+  Camera,
   CheckCircle2,
   Dices,
   Heart,
@@ -40,6 +41,8 @@ import type {
   Dnd5eCharacterState,
 } from '../rules/dnd5e2024';
 import type { Character, CharacterSheetData, DieType } from '../shared/types';
+import { CharacterPortrait } from './CharacterPortrait';
+import { CharacterPortraitModal } from './CharacterPortraitModal';
 import { Dnd5eCharacterCreatorModal } from './Dnd5eCharacterCreatorModal';
 import { Dnd5eLevelUpModal } from './Dnd5eLevelUpModal';
 
@@ -86,9 +89,17 @@ export function Dnd5eCharacterSheetView({
   const [name, setName] = useState(character.name);
   const [state, setState] = useState<Dnd5eCharacterState>(dnd5eState);
   const [biography, setBiography] = useState(character.sheet.biography ?? '');
+  const [portraitState, setPortraitState] = useState<{
+    avatarUrl?: string;
+    avatarIsCustom?: boolean;
+  }>({
+    avatarUrl: character.sheet.avatarUrl,
+    avatarIsCustom: character.sheet.avatarIsCustom,
+  });
   const [activeTab, setActiveTab] = useState<SheetTab>('atributos');
   const [showLevelUp, setShowLevelUp] = useState(false);
   const [showRecreate, setShowRecreate] = useState(false);
+  const [showPortraitModal, setShowPortraitModal] = useState(false);
   const [catalogFilter, setCatalogFilter] = useState<string>('all');
   const [selectedCatalogId, setSelectedCatalogId] = useState<string>('longsword');
   const [showSpellPicker, setShowSpellPicker] = useState(false);
@@ -130,7 +141,8 @@ export function Dnd5eCharacterSheetView({
     nextState: Dnd5eCharacterState,
     nextName = name,
     nextBio = biography,
-    toast?: string
+    toast?: string,
+    nextPortrait = portraitState
   ) => {
     setState(nextState);
     if (!canEdit) return;
@@ -139,6 +151,8 @@ export function Dnd5eCharacterSheetView({
       const synced = syncSheetFromDnd5e(nextState, {
         ...character.sheet,
         biography: nextBio,
+        avatarUrl: nextPortrait.avatarUrl,
+        avatarIsCustom: nextPortrait.avatarIsCustom,
       });
       await onSave(character.id, nextName.trim() || character.name, synced);
       if (toast) {
@@ -303,16 +317,47 @@ export function Dnd5eCharacterSheetView({
       {/* Cabeçalho da Ficha D&D 2024 */}
       <div className="rounded-xl border border-[#C9A24B]/45 bg-gradient-to-r from-[#22173F] via-[#1B1332] to-[#161028] p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              {canEdit ? (
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="rounded border border-[#C9A24B]/35 bg-black/35 px-2.5 py-1 font-serif text-lg font-bold text-[#F4D58D] outline-none focus:border-[#E6C56F]"
-                />
-              ) : (
+          <div className="flex min-w-0 flex-1 items-start gap-3.5">
+            <div className="relative shrink-0">
+              <CharacterPortrait
+                name={name}
+                sheet={{
+                  ...character.sheet,
+                  avatarUrl: portraitState.avatarUrl,
+                  avatarIsCustom: portraitState.avatarIsCustom,
+                }}
+                speciesId={state.speciesId}
+                classId={state.classId}
+                size="lg"
+                className="!h-20 !w-20"
+              />
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setShowPortraitModal(true)}
+                  title={
+                    portraitState.avatarIsCustom
+                      ? 'Trocar foto do personagem'
+                      : 'Alterar foto do personagem'
+                  }
+                  aria-label="Alterar foto do personagem"
+                  className="absolute -bottom-1.5 -right-1.5 flex h-7 w-7 items-center justify-center rounded-full border border-[#E6C56F] bg-[#2D1D58] text-[#F4D58D] shadow hover:bg-[#3F2978] cursor-pointer"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {canEdit ? (
+                  <input
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="rounded border border-[#C9A24B]/35 bg-black/35 px-2.5 py-1 font-serif text-lg font-bold text-[#F4D58D] outline-none focus:border-[#E6C56F]"
+                  />
+                ) : (
                 <h2 className="font-serif text-xl font-bold text-[#F4D58D]">{name}</h2>
               )}
               <span className="rounded-md border border-[#C9A24B]/45 bg-[#311F61] px-2.5 py-0.5 text-xs font-bold text-[#F4D58D]">
@@ -346,6 +391,7 @@ export function Dnd5eCharacterSheetView({
                     : 'Nível Máximo (20)'}
               </span>
             </div>
+            </div>
           </div>
 
           {/* Ações Rápidas da Ficha */}
@@ -367,6 +413,15 @@ export function Dnd5eCharacterSheetView({
             )}
             {canEdit && (
               <>
+                <button
+                  type="button"
+                  onClick={() => setShowPortraitModal(true)}
+                  className="flex items-center gap-1 rounded-lg border border-[#C9A24B]/45 bg-[#22173F] px-2.5 py-1.5 text-xs font-semibold text-[#F4D58D] hover:border-[#E6C56F] cursor-pointer"
+                  title="Selecionar ou trocar foto do personagem"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  {portraitState.avatarIsCustom ? 'Trocar Foto' : 'Alterar Foto'}
+                </button>
                 <button
                   type="button"
                   onClick={() => handleRest('short')}
@@ -1233,11 +1288,43 @@ export function Dnd5eCharacterSheetView({
         />
       )}
 
+      {/* Modal de Alterar / Substituir Foto do Personagem */}
+      {showPortraitModal && (
+        <CharacterPortraitModal
+          characterName={name}
+          sheet={{
+            ...character.sheet,
+            avatarUrl: portraitState.avatarUrl,
+            avatarIsCustom: portraitState.avatarIsCustom,
+          }}
+          speciesId={state.speciesId}
+          classId={state.classId}
+          onClose={() => setShowPortraitModal(false)}
+          onSave={async ({ avatarUrl, avatarIsCustom }) => {
+            const nextPortrait = { avatarUrl, avatarIsCustom };
+            setPortraitState(nextPortrait);
+            await persistState(
+              state,
+              name,
+              biography,
+              avatarIsCustom
+                ? 'Foto personalizada salva no personagem!'
+                : 'Retrato automático (Raça + Classe) restaurado!',
+              nextPortrait
+            );
+          }}
+        />
+      )}
+
       {/* Modal de Recriação com Assistente */}
       {showRecreate && (
         <Dnd5eCharacterCreatorModal
           campaignRules={rules}
           initialName={name}
+          initialClassId={state.classId}
+          initialSpeciesId={state.speciesId}
+          initialAvatarUrl={portraitState.avatarUrl}
+          initialAvatarIsCustom={portraitState.avatarIsCustom}
           submitLabel="Atualizar Personagem com Assistente"
           onClose={() => setShowRecreate(false)}
           onComplete={async ({ name: nextName, sheet }) => {
@@ -1245,6 +1332,10 @@ export function Dnd5eCharacterSheetView({
               setName(nextName);
               setState(sheet.dnd5e);
               setBiography(sheet.biography);
+              setPortraitState({
+                avatarUrl: sheet.avatarUrl,
+                avatarIsCustom: sheet.avatarIsCustom,
+              });
               await onSave(character.id, nextName, sheet);
               setFeedback('Personagem reconstruído com as regras D&D 2024!');
               setTimeout(() => setFeedback(null), 2600);

@@ -173,6 +173,31 @@ function mapCharacterRow(row: {
   };
 }
 
+const MAX_CHARACTER_AVATAR_DATA_URL_CHARS = 600_000;
+
+function sanitizeCharacterAvatarUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  if (
+    trimmed.length <= MAX_CHARACTER_AVATAR_DATA_URL_CHARS &&
+    /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+
+  if (
+    trimmed.length <= 320 &&
+    !trimmed.includes('..') &&
+    /^\/(?:library-assets|src\/assets|assets)\/[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp)$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+
+  return undefined;
+}
+
 function sanitizeSheet(raw: unknown, fallbackSystem: RuleSystemId): CharacterSheetData {
   const base = createDefaultCharacterSheet(fallbackSystem);
   if (!raw || typeof raw !== 'object') return base;
@@ -241,6 +266,8 @@ function sanitizeSheet(raw: unknown, fallbackSystem: RuleSystemId): CharacterShe
   }
 
   const sanitizedDnd5e = sanitizeDnd5eState(input.dnd5e);
+  const avatarUrl = sanitizeCharacterAvatarUrl(input.avatarUrl);
+  const avatarIsCustom = Boolean(avatarUrl && input.avatarIsCustom);
 
   const result: CharacterSheetData = {
     concept: String(input.concept ?? '').slice(0, 140),
@@ -250,6 +277,8 @@ function sanitizeSheet(raw: unknown, fallbackSystem: RuleSystemId): CharacterShe
     skills,
     inventory,
     biography: String(input.biography ?? '').slice(0, 4000),
+    avatarUrl,
+    avatarIsCustom,
     systemMetadata,
   };
 

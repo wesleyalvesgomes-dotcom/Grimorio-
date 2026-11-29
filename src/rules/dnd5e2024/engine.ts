@@ -1073,6 +1073,8 @@ export function syncSheetFromDnd5e(
     })),
     inventory,
     biography: existingSheet?.biography ?? '',
+    avatarUrl: existingSheet?.avatarUrl,
+    avatarIsCustom: existingSheet?.avatarIsCustom,
     systemMetadata: {
       ...(existingSheet?.systemMetadata ?? {}),
       class: `${cls.name}${subclassLabel}`,

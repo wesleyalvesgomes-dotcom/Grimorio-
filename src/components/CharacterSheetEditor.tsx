@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Minus, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
+import { Camera, Check, Minus, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import type { CampaignDnd5eRules } from '../rules/dnd5e2024';
 import { getRuleSystem } from '../systems';
+import { CharacterPortrait } from './CharacterPortrait';
+import { CharacterPortraitModal } from './CharacterPortraitModal';
 import { Dnd5eCharacterCreatorModal } from './Dnd5eCharacterCreatorModal';
 import { Dnd5eCharacterSheetView, type SheetRollPayload } from './Dnd5eCharacterSheetView';
 import type {
@@ -33,6 +35,7 @@ export function CharacterSheetEditor({
   onRollDice,
 }: CharacterSheetEditorProps) {
   const [showDnd2024Upgrade, setShowDnd2024Upgrade] = useState(false);
+  const [showPortraitModal, setShowPortraitModal] = useState(false);
 
   const system = getRuleSystem(systemId);
   const [name, setName] = useState(character.name);
@@ -182,6 +185,8 @@ export function CharacterSheetEditor({
         <Dnd5eCharacterCreatorModal
           campaignRules={campaignRules}
           initialName={name}
+          initialAvatarUrl={sheet.avatarUrl}
+          initialAvatarIsCustom={sheet.avatarIsCustom}
           submitLabel="Aplicar Ficha D&D 2024"
           onClose={() => setShowDnd2024Upgrade(false)}
           onComplete={async ({ name: nextName, sheet: nextSheet }) => {
@@ -190,37 +195,81 @@ export function CharacterSheetEditor({
           }}
         />
       )}
+
+      {showPortraitModal && (
+        <CharacterPortraitModal
+          characterName={name}
+          sheet={sheet}
+          onClose={() => setShowPortraitModal(false)}
+          onSave={async ({ avatarUrl, avatarIsCustom }) => {
+            const nextSheet: CharacterSheetData = {
+              ...sheet,
+              avatarUrl,
+              avatarIsCustom,
+            };
+            setSheet(nextSheet);
+            await onSave(character.id, name.trim() || character.name, nextSheet);
+            setSavedFeedback(true);
+            window.setTimeout(() => setSavedFeedback(false), 2000);
+          }}
+        />
+      )}
       {/* Cabeçalho da Ficha */}
       <div className="p-5 border-b border-[#241F33] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1 min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#9C92B2]">
-            <span className={character.isNpc ? 'text-[#D8B45E] font-medium' : 'text-[#9E82FF] font-medium'}>
-              {character.isNpc ? 'NPC / Criatura' : 'Personagem de Jogador'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>Sistema: {system.shortName}</span>
-            <span aria-hidden="true">·</span>
-            <span>Responsável: {character.ownerName}</span>
+        <div className="flex items-center gap-3.5 min-w-0 flex-1">
+          <div className="relative shrink-0">
+            <CharacterPortrait name={name} sheet={sheet} size="md" className="!w-16 !h-16" />
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => setShowPortraitModal(true)}
+                title={sheet.avatarIsCustom ? 'Trocar foto do personagem' : 'Alterar foto do personagem'}
+                aria-label="Alterar foto do personagem"
+                className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full border border-[#E6C56F] bg-[#2D1D58] text-[#F4D58D] shadow hover:bg-[#3F2978] cursor-pointer"
+              >
+                <Camera className="w-3 h-3" />
+              </button>
+            )}
           </div>
 
-          {readOnly ? (
-            <h2 className="font-display text-2xl font-semibold text-[#F6F1E6] truncate">
-              {name}
-            </h2>
-          ) : (
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={60}
-              aria-label="Nome do personagem"
-              className="w-full max-w-md bg-transparent border-b border-transparent hover:border-[#342D4B] focus:border-[#D8B45E] font-display text-2xl font-semibold text-[#F6F1E6] focus:outline-none py-0.5"
-            />
-          )}
+          <div className="space-y-1 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#9C92B2]">
+              <span className={character.isNpc ? 'text-[#D8B45E] font-medium' : 'text-[#9E82FF] font-medium'}>
+                {character.isNpc ? 'NPC / Criatura' : 'Personagem de Jogador'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>Sistema: {system.shortName}</span>
+              <span aria-hidden="true">·</span>
+              <span>Responsável: {character.ownerName}</span>
+            </div>
+
+            {readOnly ? (
+              <h2 className="font-display text-2xl font-semibold text-[#F6F1E6] truncate">
+                {name}
+              </h2>
+            ) : (
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={60}
+                aria-label="Nome do personagem"
+                className="w-full max-w-md bg-transparent border-b border-transparent hover:border-[#342D4B] focus:border-[#D8B45E] font-display text-2xl font-semibold text-[#F6F1E6] focus:outline-none py-0.5"
+              />
+            )}
+          </div>
         </div>
 
         {!readOnly && (
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowPortraitModal(true)}
+              className="px-3 py-2 rounded-lg border border-[#C9A24B]/45 bg-[#1C1630] text-[#F4D58D] hover:border-[#E6C56F] text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>{sheet.avatarIsCustom ? 'Trocar Foto' : 'Alterar Foto'}</span>
+            </button>
             {onDelete && (
               <>
                 {confirmDelete ? (

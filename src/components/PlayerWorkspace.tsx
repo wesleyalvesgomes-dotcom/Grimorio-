@@ -6,6 +6,7 @@ import {
   BookMarked,
   BookOpen,
   Brain,
+  Camera,
   Compass,
   Crosshair,
   Eye,
@@ -38,6 +39,7 @@ import {
   syncSheetFromDnd5e,
 } from '../rules/dnd5e2024';
 import { CharacterPortrait } from './CharacterPortrait';
+import { CharacterPortraitModal } from './CharacterPortraitModal';
 import { CharacterSheetEditor } from './CharacterSheetEditor';
 import { Dnd5eCharacterCreatorModal } from './Dnd5eCharacterCreatorModal';
 import { Dice3DOverlay } from './Dice3DOverlay';
@@ -184,6 +186,7 @@ export function PlayerWorkspace({
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDndCreator, setShowDndCreator] = useState(false);
+  const [showPortraitModal, setShowPortraitModal] = useState(false);
   const [journalText, setJournalText] = useState(
     '• Avançar pela ponte de pedra mantendo a linha de frente.\n• Verificar a parede leste após derrotar o Guardião Chifrudo.'
   );
@@ -484,7 +487,26 @@ export function PlayerWorkspace({
                   <div className="flex items-start gap-3">
                     {/* Retrato com Badge CA acoplado na base */}
                     <div className="relative shrink-0 pb-3">
-                      <CharacterPortrait name={myCharacter.name} size="lg" />
+                      <CharacterPortrait
+                        name={myCharacter.name}
+                        sheet={myCharacter.sheet}
+                        size="lg"
+                      />
+                      {myCharacter.ownerUserId === user.id && (
+                        <button
+                          type="button"
+                          onClick={() => setShowPortraitModal(true)}
+                          title={
+                            myCharacter.sheet.avatarIsCustom
+                              ? 'Trocar foto do personagem'
+                              : 'Alterar foto do personagem'
+                          }
+                          aria-label="Alterar foto do personagem"
+                          className="absolute -top-1.5 -right-1.5 w-6 h-6 rounded-full bg-[#2B1C54] border border-[#E6C56F] text-[#F4D58D] hover:bg-[#3D2875] flex items-center justify-center shadow-md cursor-pointer"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <div className="absolute left-1/2 -translate-x-1/2 bottom-0 px-2.5 py-0.5 rounded-full bg-[#120E20] border border-[#D4A84A]/80 shadow-md flex items-center gap-1 whitespace-nowrap">
                         <Shield className="w-3 h-3 text-[#F5CB69]" />
                         <span className="text-[11px] font-bold text-[#FAF6EE] tabular-nums">
@@ -578,9 +600,13 @@ export function PlayerWorkspace({
                   <p className="text-xs text-[#C8BED8]">Nenhum personagem vinculado ainda.</p>
                   <button
                     type="button"
-                    onClick={() =>
-                      void onCreateCharacter(user.name, false).then(() => setTopTab('ficha'))
-                    }
+                    onClick={() => {
+                      if (campaign.systemId === 'dnd5e') {
+                        setShowDndCreator(true);
+                      } else {
+                        void onCreateCharacter(user.name, false).then(() => setTopTab('ficha'));
+                      }
+                    }}
                     className="vtt-purple-btn px-3.5 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer"
                   >
                     Criar Meu Personagem
@@ -920,6 +946,27 @@ export function PlayerWorkspace({
           onComplete={async ({ name, sheet }) => {
             await onCreateCharacter(name, false, sheet);
             setShowDndCreator(false);
+          }}
+        />
+      )}
+
+      {showPortraitModal && myCharacter && (
+        <CharacterPortraitModal
+          characterName={myCharacter.name}
+          sheet={myCharacter.sheet}
+          onClose={() => setShowPortraitModal(false)}
+          onSave={async ({ avatarUrl, avatarIsCustom }) => {
+            const nextSheet: CharacterSheetData = {
+              ...myCharacter.sheet,
+              avatarUrl,
+              avatarIsCustom,
+            };
+            await onSaveCharacter(myCharacter.id, myCharacter.name, nextSheet);
+            showQuickFeedback(
+              avatarIsCustom
+                ? 'Foto do personagem salva!'
+                : 'Retrato automático (Raça + Classe) restaurado!'
+            );
           }}
         />
       )}

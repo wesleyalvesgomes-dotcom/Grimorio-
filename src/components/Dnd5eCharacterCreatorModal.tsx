@@ -1,13 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   Dices,
+  RotateCcw,
   Shield,
   Sparkles,
   Swords,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -49,10 +52,16 @@ import type {
   SpeciesId,
 } from '../rules/dnd5e2024';
 import type { CharacterSheetData } from '../shared/types';
+import { CharacterPortrait } from './CharacterPortrait';
+import { processPortraitImageFile, resolveCharacterPortrait } from './characterPortraits';
 
 interface Dnd5eCharacterCreatorModalProps {
   campaignRules?: CampaignDnd5eRules;
   initialName?: string;
+  initialClassId?: ClassId;
+  initialSpeciesId?: SpeciesId;
+  initialAvatarUrl?: string;
+  initialAvatarIsCustom?: boolean;
   submitLabel?: string;
   onClose: () => void;
   onComplete: (payload: { name: string; sheet: CharacterSheetData }) => Promise<void> | void;
@@ -85,6 +94,10 @@ const METHOD_LABELS: Record<AbilityGenerationMethod, { title: string; desc: stri
 export function Dnd5eCharacterCreatorModal({
   campaignRules,
   initialName = '',
+  initialClassId = 'fighter',
+  initialSpeciesId = 'human',
+  initialAvatarUrl,
+  initialAvatarIsCustom,
   submitLabel = 'Criar Personagem D&D 2024',
   onClose,
   onComplete,
@@ -95,12 +108,15 @@ export function Dnd5eCharacterCreatorModal({
       ? rules.allowedAbilityMethods
       : (['standard_array'] as AbilityGenerationMethod[]);
 
+  const initialSpeciesDef = getSpeciesById(initialSpeciesId);
   const [step, setStep] = useState(1);
   const [name, setName] = useState(initialName);
-  const [classId, setClassId] = useState<ClassId>('fighter');
-  const [speciesId, setSpeciesId] = useState<SpeciesId>('human');
-  const [speciesSuboptionId, setSpeciesSuboptionId] = useState<string | undefined>(undefined);
-  const [size, setSize] = useState<'Médio' | 'Pequeno'>('Médio');
+  const [classId, setClassId] = useState<ClassId>(initialClassId);
+  const [speciesId, setSpeciesId] = useState<SpeciesId>(initialSpeciesId);
+  const [speciesSuboptionId, setSpeciesSuboptionId] = useState<string | undefined>(
+    initialSpeciesDef.suboptions?.[0]?.id
+  );
+  const [size, setSize] = useState<'Médio' | 'Pequeno'>(initialSpeciesDef.defaultSize);
   const [backgroundId, setBackgroundId] = useState<BackgroundId>('soldier');
   const [level, setLevel] = useState<number>(rules.startingLevel || 1);
 
@@ -151,12 +167,47 @@ export function Dnd5eCharacterCreatorModal({
   const [selectedPreparedSpells, setSelectedPreparedSpells] = useState<string[]>([]);
   const [alignment, setAlignment] = useState('Neutro e Bom');
   const [biography, setBiography] = useState('');
+  const [customAvatarUrl, setCustomAvatarUrl] = useState<string | undefined>(
+    initialAvatarIsCustom !== false ? initialAvatarUrl : undefined
+  );
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const cls = getClassById(classId);
   const species = getSpeciesById(speciesId);
   const bg = getBackgroundById(backgroundId);
+
+  const livePortrait = useMemo(
+    () =>
+      resolveCharacterPortrait({
+        name: name.trim() || `${cls.name} ${species.name}`,
+        speciesId,
+        classId,
+        avatarUrl: customAvatarUrl,
+      }),
+    [name, cls.name, species.name, speciesId, classId, customAvatarUrl]
+  );
+
+  const handleUploadCreatorPortrait = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setAvatarError(null);
+    setUploadingAvatar(true);
+    try {
+      const processed = await processPortraitImageFile(file);
+      setCustomAvatarUrl(processed);
+    } catch (err) {
+      setAvatarError(
+        err instanceof Error ? err.message : 'Não foi possível processar a imagem enviada.'
+      );
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
 
   const activeBaseAbilities =
     abilityMethod === 'point_buy'
@@ -357,7 +408,11 @@ export function Dnd5eCharacterCreatorModal({
     setError(null);
     setSubmitting(true);
     try {
-      const sheet = syncSheetFromDnd5e(previewState, { biography: biography.trim() });
+      const sheet = syncSheetFromDnd5e(previewState, {
+        biography: biography.trim(),
+        avatarUrl: customAvatarUrl,
+        avatarIsCustom: Boolean(customAvatarUrl),
+      });
       await onComplete({ name: trimmedName, sheet });
       onClose();
     } catch (err) {
@@ -366,6 +421,65 @@ export function Dnd5eCharacterCreatorModal({
       setSubmitting(false);
     }
   };
+
+  const renderPortraitPreview = () => (
+    <div className="mb-3 flex items-center gap-3 rounded-xl border border-[#C9A24B]/35 bg-[#120E20]/90 p-2.5">
+      <CharacterPortrait
+        name={name.trim() || `${species.name} ${cls.name}`}
+        speciesId={speciesId}
+        classId={classId}
+        avatarUrl={customAvatarUrl}
+        size="lg"
+        className="!h-24 !w-24"
+      />
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-bold text-[#F4D58D]">
+            {customAvatarUrl ? 'Foto Personalizada' : `${species.name} · ${cls.name}`}
+          </span>
+          <span className="rounded bg-black/40 px-1.5 py-0.5 text-[10px] text-purple-200">
+            {customAvatarUrl ? 'Mantida ao trocar raça/classe' : 'Prévia 3D automática'}
+          </span>
+        </div>
+        <p className="text-[11px] leading-snug text-[#BEB3D4]">
+          {customAvatarUrl
+            ? 'Sua foto personalizada será salva com o personagem. Você pode trocá-la ou voltar ao retrato de raça e classe.'
+            : livePortrait.caption + ' — atualiza automaticamente ao alterar espécie ou classe.'}
+        </p>
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <button
+            type="button"
+            disabled={uploadingAvatar}
+            onClick={() => avatarInputRef.current?.click()}
+            className="flex items-center gap-1 rounded-md border border-[#C9A24B]/50 bg-[#231942] px-2.5 py-1 text-[11px] font-semibold text-[#F4D58D] transition hover:border-[#E6C56F] hover:bg-[#31225B] disabled:opacity-50 cursor-pointer"
+          >
+            {customAvatarUrl ? <Camera className="h-3 w-3" /> : <Upload className="h-3 w-3" />}
+            <span>
+              {uploadingAvatar
+                ? 'Processando...'
+                : customAvatarUrl
+                  ? 'Trocar Foto'
+                  : 'Enviar Foto'}
+            </span>
+          </button>
+          {customAvatarUrl && (
+            <button
+              type="button"
+              onClick={() => {
+                setCustomAvatarUrl(undefined);
+                setAvatarError(null);
+              }}
+              className="flex items-center gap-1 rounded-md border border-white/15 bg-black/35 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-[#C9A24B]/45 hover:text-white cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Usar Raça/Classe</span>
+            </button>
+          )}
+        </div>
+        {avatarError && <p className="text-[11px] text-red-300">{avatarError}</p>}
+      </div>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
@@ -422,6 +536,13 @@ export function Dnd5eCharacterCreatorModal({
 
         {/* Corpo da Etapa */}
         <div className="flex-1 overflow-y-auto p-5">
+          <input
+            ref={avatarInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={(e) => void handleUploadCreatorPortrait(e)}
+            className="hidden"
+          />
           {error && (
             <div className="mb-4 rounded-lg border border-red-500/40 bg-red-950/40 px-3.5 py-2 text-xs text-red-200">
               {error}
@@ -491,6 +612,7 @@ export function Dnd5eCharacterCreatorModal({
 
               {/* Detalhes da Classe Selecionada */}
               <div className="rounded-xl border border-[#C9A24B]/35 bg-[#18132B]/90 p-4">
+                {renderPortraitPreview()}
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h4 className="font-serif text-lg font-bold text-[#F4D58D]">{cls.name}</h4>
@@ -592,6 +714,7 @@ export function Dnd5eCharacterCreatorModal({
               </div>
 
               <div className="rounded-xl border border-[#C9A24B]/35 bg-[#18132B]/90 p-4">
+                {renderPortraitPreview()}
                 <h4 className="font-serif text-lg font-bold text-[#F4D58D]">{species.name}</h4>
                 <p className="mt-1 text-xs text-zinc-300">{species.description}</p>
 
@@ -1262,18 +1385,66 @@ export function Dnd5eCharacterCreatorModal({
           {step === 6 && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C9A24B]/40 bg-gradient-to-r from-[#23183F] to-[#171129] p-4">
-                <div>
-                  <input
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder={`Nome do ${cls.name} (ex.: Valen)`}
-                    className="rounded border border-[#C9A24B]/40 bg-black/40 px-3 py-1 font-serif text-lg font-bold text-[#F4D58D] outline-none"
-                  />
-                  <p className="mt-1 text-xs text-[#D4C5A3]">
-                    {species.name} · {cls.name}
-                    {level >= 3 ? ` (${cls.subclass.name})` : ''} Nível {level} · {bg.name} · {alignment}
-                  </p>
+                <div className="flex items-center gap-3.5">
+                  <div className="relative shrink-0">
+                    <CharacterPortrait
+                      name={name.trim() || `${species.name} ${cls.name}`}
+                      speciesId={speciesId}
+                      classId={classId}
+                      avatarUrl={customAvatarUrl}
+                      size="lg"
+                      className="!h-20 !w-20"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingAvatar}
+                      onClick={() => avatarInputRef.current?.click()}
+                      title={customAvatarUrl ? 'Trocar foto do personagem' : 'Enviar foto do dispositivo'}
+                      className="absolute -bottom-1.5 -right-1.5 flex h-7 w-7 items-center justify-center rounded-full border border-[#E6C56F] bg-[#2D1D58] text-[#F4D58D] shadow hover:bg-[#3F2978] cursor-pointer"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div>
+                    <input
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder={`Nome do ${cls.name} (ex.: Valen)`}
+                      className="rounded border border-[#C9A24B]/40 bg-black/40 px-3 py-1 font-serif text-lg font-bold text-[#F4D58D] outline-none"
+                    />
+                    <p className="mt-1 text-xs text-[#D4C5A3]">
+                      {species.name} · {cls.name}
+                      {level >= 3 ? ` (${cls.subclass.name})` : ''} Nível {level} · {bg.name} · {alignment}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        disabled={uploadingAvatar}
+                        onClick={() => avatarInputRef.current?.click()}
+                        className="font-semibold text-[#F4D58D] underline-offset-2 hover:underline cursor-pointer"
+                      >
+                        {uploadingAvatar
+                          ? 'Processando imagem...'
+                          : customAvatarUrl
+                            ? 'Trocar foto personalizada'
+                            : 'Enviar foto do dispositivo'}
+                      </button>
+                      {customAvatarUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomAvatarUrl(undefined);
+                            setAvatarError(null);
+                          }}
+                          className="text-zinc-400 hover:text-white cursor-pointer"
+                        >
+                          · Usar retrato {species.name} {cls.name}
+                        </button>
+                      )}
+                    </div>
+                    {avatarError && <p className="mt-1 text-[11px] text-red-300">{avatarError}</p>}
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-2 text-center">
                   <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/35 px-3 py-1.5">
